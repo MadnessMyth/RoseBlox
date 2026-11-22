@@ -8,17 +8,26 @@ lot. Nothing here launches or changes a game.
 
 from __future__ import annotations
 
+import json
 import threading
+import time
 from datetime import datetime
+from pathlib import Path
 
 import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gio, Gtk  # noqa: E402
 
 from ..backend.game_info import GameInfoError, locate_server, ping_server  # noqa: E402
-from ..backend.network_history import ConnectionRecord, NetworkHistoryStore, RegionStat  # noqa: E402
+from ..backend.network_history import (  # noqa: E402
+    ConnectionRecord,
+    NetworkHistoryStore,
+    RegionStat,
+    to_export_dict,
+    to_markdown,
+)
 from ..backend.setup import NetworkSettings  # noqa: E402
 
 
@@ -52,6 +61,11 @@ class NetworkingPage(Gtk.Box):
         heading = Gtk.Label(label="Networking", xalign=0, hexpand=True)
         heading.add_css_class("title-1")
         header.append(heading)
+        self.export_button = Gtk.Button(label="Export")
+        self.export_button.set_valign(Gtk.Align.CENTER)
+        self.export_button.set_tooltip_text("Save the current servers, regions and ping stats to a JSON or Markdown file")
+        self.export_button.connect("clicked", self._on_export_clicked)
+        header.append(self.export_button)
         self.clear_button = Gtk.Button(label="Clear History")
         self.clear_button.add_css_class("destructive-action")
         self.clear_button.set_valign(Gtk.Align.CENTER)
@@ -85,6 +99,7 @@ class NetworkingPage(Gtk.Box):
         self.empty_label.add_css_class("dim-label")
         self.append(self.empty_label)
 
+        self._maybe_prune()
         self.refresh_view()
 
     def refresh_view(self) -> None:
@@ -264,3 +279,73 @@ class NetworkingPage(Gtk.Box):
         self.refresh_button.set_label("Refresh")
         self.refresh_view()
         return GLib.SOURCE_REMOVE
+
+    def _maybe_prune(self) -> None:
+        """Apply the retention, cap and min-joins rules on launch so the file cannot grow between joins."""
+        settings = self._network_settings()
+        if not settings.prune_on_startup:
+            return
+        prune = getattr(self.store, "prune", None)
+        if prune is None:
+            return
+        try:
+            prune(
+                retention_days=settings.retention_days,
+                max_servers=settings.max_servers,
+                min_connections=settings.min_connections,
+            )
+        except OSError:
+            pass
+
+    def _on_export_clicked(self, _button) -> None:
+        settings = self._network_settings()
+        records = self.store.load(retention_days=settings.retention_days)
+        regions = self.store.best_regions(retention_days=settings.retention_days)
+        self._export_payload = (records, regions, settings)
+        today = datetime.now().strftime("%Y-%m-%d")
+        dialog = Gtk.FileDialog()
+        dialog.set_title("Export network stats")
+        dialog.set_initial_name(f"roseblox-network-stats-{today}.json")
+        json_filter = Gtk.FileFilter()
+        json_filter.set_name("JSON")
+        json_filter.add_pattern("*.json")
+        md_filter = Gtk.FileFilter()
+        md_filter.set_name("Markdown")
+        md_filter.add_pattern("*.md")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(json_filter)
+        filters.append(md_filter)
+        dialog.set_filters(filters)
+        dialog.set_default_filter(json_filter)
+        dialog.save(self.window, None, self._on_export_response, None)
+
+    def _on_export_response(self, dialog, result, _user_data) -> None:
+        try:
+            chosen = dialog.save_finish(result)
+        except GLib.Error:
+            self._export_payload = None
+            return
+        payload = getattr(self, "_export_payload", None)
+        self._export_payload = None
+        if payload is None:
+            return
+        records, regions, settings = payload
+        path = chosen.get_path()
+        kwargs = dict(
+            record_connections=settings.record_connections,
+            retention_days=settings.retention_days,
+            max_servers=settings.max_servers,
+            prune_on_startup=settings.prune_on_startup,
+            min_connections=settings.min_connections,
+            exported_at=time.time(),
+        )
+        if path.lower().endswith(".md"):
+            content = to_markdown(records, regions, **kwargs)
+        else:
+            content = json.dumps(
+                to_export_dict(records, regions, **kwargs), indent=2, sort_keys=True
+            )
+        try:
+            Path(path).write_text(content, encoding="utf-8")
+        except OSError:
+            pass

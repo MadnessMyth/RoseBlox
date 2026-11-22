@@ -127,12 +127,16 @@ class NetworkSettings:
 
     ``record_connections`` turns logging off without removing what is already stored.
     ``retention_days`` drops servers not seen in that many days; 0 keeps them until the
-    ``max_servers`` cap pushes the oldest out.
+    ``max_servers`` cap pushes the oldest out. ``prune_on_startup`` runs those caps on
+    every launch so the history file cannot grow between joins. ``min_connections``
+    drops servers joined fewer than that many times, filtering one-off servers.
     """
 
     record_connections: bool = True
     retention_days: int = 30
     max_servers: int = 200
+    prune_on_startup: bool = True
+    min_connections: int = 1
 
     def validate(self) -> "NetworkSettings":
         if not isinstance(self.record_connections, bool):
@@ -141,6 +145,10 @@ class NetworkSettings:
             raise ValueError("Retention days must be a whole number of 0 or more.")
         if isinstance(self.max_servers, bool) or not isinstance(self.max_servers, int) or self.max_servers < 1:
             raise ValueError("The server cap must be a whole number of 1 or more.")
+        if not isinstance(self.prune_on_startup, bool):
+            raise ValueError("The prune-on-startup setting must be on or off.")
+        if isinstance(self.min_connections, bool) or not isinstance(self.min_connections, int) or self.min_connections < 1:
+            raise ValueError("The minimum joins to keep must be a whole number of 1 or more.")
         return self
 
 
@@ -345,6 +353,8 @@ class SetupStore:
             "record_connections": settings.record_connections,
             "retention_days": settings.retention_days,
             "max_servers": settings.max_servers,
+            "prune_on_startup": settings.prune_on_startup,
+            "min_connections": settings.min_connections,
         })
 
     def save_section_expanded(self, section: str, expanded: bool) -> SetupState:
@@ -403,11 +413,15 @@ class SetupStore:
         record = value.get("record_connections", defaults.record_connections)
         retention = value.get("retention_days", defaults.retention_days)
         max_servers = value.get("max_servers", defaults.max_servers)
+        prune = value.get("prune_on_startup", defaults.prune_on_startup)
+        min_connections = value.get("min_connections", defaults.min_connections)
         try:
             return NetworkSettings(
                 record_connections=record if isinstance(record, bool) else defaults.record_connections,
                 retention_days=retention if isinstance(retention, int) and not isinstance(retention, bool) else defaults.retention_days,
                 max_servers=max_servers if isinstance(max_servers, int) and not isinstance(max_servers, bool) else defaults.max_servers,
+                prune_on_startup=prune if isinstance(prune, bool) else defaults.prune_on_startup,
+                min_connections=min_connections if isinstance(min_connections, int) and not isinstance(min_connections, bool) else defaults.min_connections,
             ).validate()
         except ValueError as error:
             raise invalid from error

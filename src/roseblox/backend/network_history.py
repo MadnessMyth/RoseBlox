@@ -16,6 +16,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from .activity import public_address
@@ -48,6 +49,9 @@ class RegionStat:
     best_ping_ms: int | None
     connections: int
     last_seen: float
+
+
+_EXPORT_VERSION = 1
 
 
 def default_network_history_path() -> Path:
@@ -140,7 +144,13 @@ class NetworkHistoryStore:
             if job_id is not None:
                 existing.job_id = job_id
             servers[checked] = _record_to_dict(existing)
-            _prune(servers, max_servers=max_servers, retention_days=retention_days, now=when)
+            _prune(
+                servers,
+                max_servers=max_servers,
+                retention_days=retention_days,
+                min_connections=None,
+                now=when,
+            )
             self._write(document)
 
     def update_ping(
@@ -187,6 +197,39 @@ class NetworkHistoryStore:
                 return
             document["servers"] = {}
             self._write(document)
+
+    def prune(
+        self,
+        *,
+        retention_days: int | None = None,
+        max_servers: int | None = None,
+        min_connections: int | None = None,
+    ) -> int:
+        """Physically delete stale, over-cap and rarely-joined servers.
+
+        ``load`` only hides stale entries from the view; the history file keeps them.
+        Without this call the store grows without bound between joins, because
+        ``record`` is the only other path that prunes, and it runs only when the
+        watcher logs a new connection. Call this on startup so the caps take effect
+        every time the tab opens. Returns the number of servers removed.
+        """
+        with self._file_lock():
+            document = self._read()
+            servers = document.get("servers")
+            if not isinstance(servers, dict) or not servers:
+                return 0
+            before = len(servers)
+            _prune(
+                servers,
+                max_servers=max_servers,
+                retention_days=retention_days,
+                min_connections=min_connections,
+                now=self._clock(),
+            )
+            removed = before - len(servers)
+            if removed:
+                self._write(document)
+            return removed
 
     def _retention_cutoff(self, retention_days: int | None) -> float | None:
         if retention_days is None or retention_days <= 0:
@@ -289,11 +332,17 @@ def _region_sort_key(stat: RegionStat):
     return (stat.best_ping_ms if stat.best_ping_ms is not None else 1_000_000, stat.region)
 
 
-def _prune(servers: dict, *, max_servers: int | None, retention_days: int | None, now: float) -> None:
+def _prune(
+    servers: dict, *, max_servers: int | None, retention_days: int | None,
+    min_connections: int | None, now: float,
+) -> None:
     cap = max_servers if max_servers and max_servers > 0 else _DEFAULT_MAX_SERVERS
     if retention_days and retention_days > 0:
         cutoff = now - retention_days * _DAY_SECONDS
         for address in [a for a, raw in servers.items() if _is_stale(raw, cutoff)]:
+            del servers[address]
+    if min_connections and min_connections > 1:
+        for address in [a for a, raw in servers.items() if _connections_below(raw, min_connections)]:
             del servers[address]
     if len(servers) <= cap:
         return
@@ -314,3 +363,145 @@ def _is_stale(raw: object, cutoff: float) -> bool:
         return float(raw.get("last_seen", 0.0)) < cutoff
     except (TypeError, ValueError):
         return True
+
+
+def _connections_below(raw: object, minimum: int) -> bool:
+    if not isinstance(raw, dict):
+        return True
+    try:
+        return int(raw.get("connections", 0)) < minimum
+    except (TypeError, ValueError):
+        return True
+
+
+def to_export_dict(
+    records: list[ConnectionRecord],
+    regions: list[RegionStat],
+    *,
+    record_connections: bool,
+    retention_days: int,
+    max_servers: int,
+    prune_on_startup: bool,
+    min_connections: int,
+    exported_at: float,
+) -> dict:
+    """Assemble the Networking tab's current view into a JSON-serializable dict.
+
+    The page passes the values it already read from the store and settings; this
+    function only shapes them, so it stays testable without GTK.
+    """
+    best = regions[0] if regions else None
+    return {
+        "format_version": _EXPORT_VERSION,
+        "exported_at": _format_iso(exported_at),
+        "settings": {
+            "record_connections": record_connections,
+            "retention_days": retention_days,
+            "max_servers": max_servers,
+            "prune_on_startup": prune_on_startup,
+            "min_connections": min_connections,
+        },
+        "summary": {
+            "servers": len(records),
+            "total_connections": sum(r.connections for r in records),
+            "best_region": best.region if best else None,
+            "best_ping_ms": best.best_ping_ms if best else None,
+        },
+        "regions": [
+            {
+                "region": s.region,
+                "best_ping_ms": s.best_ping_ms,
+                "connections": s.connections,
+                "last_seen": _format_iso(s.last_seen),
+            }
+            for s in regions
+        ],
+        "servers": [
+            {
+                "address": r.address,
+                "region": r.region,
+                "best_ping_ms": r.best_ping_ms,
+                "last_ping_ms": r.last_ping_ms,
+                "connections": r.connections,
+                "last_seen": _format_iso(r.last_seen),
+                "place_id": r.place_id,
+                "job_id": r.job_id,
+            }
+            for r in records
+        ],
+    }
+
+
+def to_markdown(
+    records: list[ConnectionRecord],
+    regions: list[RegionStat],
+    *,
+    record_connections: bool,
+    retention_days: int,
+    max_servers: int,
+    prune_on_startup: bool,
+    min_connections: int,
+    exported_at: float,
+) -> str:
+    """Render the Networking tab's view as Markdown an LLM or person can read."""
+    best = regions[0] if regions else None
+    lines: list[str] = [
+        "# Roseblox network stats",
+        "",
+        f"Exported: {_format_iso(exported_at) or 'unknown'}",
+        "",
+        "## Settings",
+        "",
+        f"- Record connections: {'on' if record_connections else 'off'}",
+        f"- Keep servers for: {retention_days} days",
+        f"- Maximum servers: {max_servers}",
+        f"- Prune on startup: {'on' if prune_on_startup else 'off'}",
+        f"- Minimum joins to keep: {min_connections}",
+        "",
+        "## Summary",
+        "",
+        f"- Servers recorded: {len(records)}",
+        f"- Total connections: {sum(r.connections for r in records)}",
+    ]
+    if best:
+        ping = f"{best.best_ping_ms} ms" if best.best_ping_ms is not None else "unknown"
+        lines.append(f"- Best region: {best.region} ({ping})")
+    lines.append("")
+    if regions:
+        lines += [
+            "## Best regions",
+            "",
+            "| Region | Best ping | Connections | Last seen |",
+            "| --- | --- | --- | --- |",
+        ]
+        for s in regions:
+            ping = str(s.best_ping_ms) if s.best_ping_ms is not None else "—"
+            lines.append(f"| {s.region} | {ping} ms | {s.connections} | {_format_iso(s.last_seen) or 'unknown'} |")
+        lines.append("")
+    if records:
+        lines += [
+            "## Servers",
+            "",
+            "| Address | Region | Last ping | Best ping | Joins | Last seen | Place |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for r in records:
+            region = r.region or "—"
+            last = str(r.last_ping_ms) if r.last_ping_ms is not None else "—"
+            best_ping = str(r.best_ping_ms) if r.best_ping_ms is not None else "—"
+            place = str(r.place_id) if r.place_id is not None else "—"
+            lines.append(
+                f"| {r.address} | {region} | {last} ms | {best_ping} ms | {r.connections} "
+                f"| {_format_iso(r.last_seen) or 'unknown'} | {place} |"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _format_iso(timestamp: float) -> str | None:
+    if not timestamp:
+        return None
+    try:
+        return datetime.fromtimestamp(timestamp).astimezone().isoformat()
+    except (OSError, ValueError, OverflowError):
+        return None

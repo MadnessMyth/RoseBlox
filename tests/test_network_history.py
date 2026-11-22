@@ -4,7 +4,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from roseblox.backend.network_history import ConnectionRecord, NetworkHistoryStore, RegionStat
+from roseblox.backend.network_history import (
+    ConnectionRecord,
+    NetworkHistoryStore,
+    RegionStat,
+    to_export_dict,
+    to_markdown,
+)
 
 
 class NetworkHistoryTests(unittest.TestCase):
@@ -176,6 +182,112 @@ class NetworkHistoryTests(unittest.TestCase):
         self.store.record("2.2.2.2", region="Singapore", ping_ms=180, timestamp=1000.0)
         regions = self.store.best_regions(retention_days=30)
         self.assertEqual([r.region for r in regions], ["Singapore"])
+
+    def test_prune_removes_stale_servers(self):
+        self.store.record("1.2.3.4", ping_ms=24, timestamp=1000.0)
+        self.store.record("5.6.7.8", ping_ms=30, timestamp=1000.0 - 31 * 86_400)
+        removed = self.store.prune(retention_days=30)
+        self.assertEqual(removed, 1)
+        self.assertEqual([r.address for r in self.store.load()], ["1.2.3.4"])
+
+    def test_prune_enforces_max_servers_cap(self):
+        for index in range(5):
+            self.store.record(f"8.8.8.{index + 1}", ping_ms=24, timestamp=1000.0 + index)
+        removed = self.store.prune(max_servers=3)
+        self.assertEqual(removed, 2)
+        kept = [r.address for r in self.store.load()]
+        self.assertEqual(len(kept), 3)
+        self.assertEqual(kept, ["8.8.8.5", "8.8.8.4", "8.8.8.3"])
+
+    def test_prune_removes_servers_below_min_connections(self):
+        self.store.record("1.1.1.1", ping_ms=24, timestamp=1000.0)
+        self.store.record("1.1.1.1", ping_ms=20, timestamp=2000.0)
+        self.store.record("2.2.2.2", ping_ms=30, timestamp=1000.0)
+        removed = self.store.prune(min_connections=2)
+        self.assertEqual(removed, 1)
+        self.assertEqual([r.address for r in self.store.load()], ["1.1.1.1"])
+        self.assertEqual(self.store.load()[0].connections, 2)
+
+    def test_prune_on_empty_store_returns_zero(self):
+        self.assertEqual(self.store.prune(retention_days=30, max_servers=10), 0)
+
+    def test_prune_with_no_rules_returns_zero(self):
+        self.store.record("1.2.3.4", ping_ms=24, timestamp=1000.0)
+        self.assertEqual(self.store.prune(), 0)
+        self.assertEqual(len(self.store.load()), 1)
+
+    def test_record_does_not_prune_by_min_connections(self):
+        # min_connections is a startup rule only; record() must not drop the server
+        # it just added (which always starts at connections=1).
+        self.store.record("1.1.1.1", ping_ms=24, timestamp=1000.0)
+        self.store.record("2.2.2.2", ping_ms=30, timestamp=2000.0)
+        self.assertEqual(
+            sorted(r.address for r in self.store.load()), ["1.1.1.1", "2.2.2.2"]
+        )
+
+    def test_to_export_dict_has_settings_summary_regions_and_servers(self):
+        records = [
+            ConnectionRecord(
+                address="1.2.3.4", region="Frankfurt, Germany", best_ping_ms=22,
+                last_ping_ms=24, connections=3, last_seen=1000.0, place_id=123, job_id="job-1",
+            ),
+        ]
+        regions = [RegionStat(region="Frankfurt, Germany", best_ping_ms=22, connections=3, last_seen=1000.0)]
+        data = to_export_dict(
+            records, regions,
+            record_connections=True, retention_days=30, max_servers=200,
+            prune_on_startup=True, min_connections=1, exported_at=1000.0,
+        )
+        self.assertEqual(data["settings"]["retention_days"], 30)
+        self.assertEqual(data["summary"]["servers"], 1)
+        self.assertEqual(data["summary"]["total_connections"], 3)
+        self.assertEqual(data["summary"]["best_region"], "Frankfurt, Germany")
+        self.assertEqual(len(data["regions"]), 1)
+        self.assertEqual(data["servers"][0]["address"], "1.2.3.4")
+        self.assertEqual(data["servers"][0]["connections"], 3)
+
+    def test_to_export_dict_empty_store(self):
+        data = to_export_dict(
+            [], [],
+            record_connections=False, retention_days=0, max_servers=200,
+            prune_on_startup=False, min_connections=1, exported_at=1000.0,
+        )
+        self.assertEqual(data["summary"]["servers"], 0)
+        self.assertIsNone(data["summary"]["best_region"])
+        self.assertEqual(data["regions"], [])
+        self.assertEqual(data["servers"], [])
+
+    def test_to_markdown_contains_key_sections(self):
+        records = [
+            ConnectionRecord(
+                address="1.2.3.4", region="Frankfurt, Germany", best_ping_ms=22,
+                last_ping_ms=24, connections=3, last_seen=1000.0, place_id=123, job_id="job-1",
+            ),
+        ]
+        regions = [RegionStat(region="Frankfurt, Germany", best_ping_ms=22, connections=3, last_seen=1000.0)]
+        md = to_markdown(
+            records, regions,
+            record_connections=True, retention_days=30, max_servers=200,
+            prune_on_startup=True, min_connections=1, exported_at=1000.0,
+        )
+        self.assertIn("# Roseblox network stats", md)
+        self.assertIn("## Settings", md)
+        self.assertIn("## Summary", md)
+        self.assertIn("## Best regions", md)
+        self.assertIn("## Servers", md)
+        self.assertIn("1.2.3.4", md)
+        self.assertIn("Frankfurt, Germany", md)
+        self.assertIn("22 ms", md)
+
+    def test_to_markdown_empty_store_has_no_region_or_server_tables(self):
+        md = to_markdown(
+            [], [],
+            record_connections=True, retention_days=30, max_servers=200,
+            prune_on_startup=True, min_connections=1, exported_at=1000.0,
+        )
+        self.assertIn("Servers recorded: 0", md)
+        self.assertNotIn("## Best regions", md)
+        self.assertNotIn("## Servers", md)
 
 
 if __name__ == "__main__":

@@ -1941,6 +1941,18 @@ class SettingsPage(Gtk.Box):
         self.max_servers_row.connect("notify::value", self._network_changed)
         network_group.add(self.max_servers_row)
 
+        self.min_connections_row = Adw.SpinRow.new_with_range(1, 100, 1)
+        self.min_connections_row.set_title("Minimum joins to keep")
+        self.min_connections_row.set_subtitle("Servers joined fewer than this many times are pruned. 1 keeps every server.")
+        self.min_connections_row.connect("notify::value", self._network_changed)
+        network_group.add(self.min_connections_row)
+
+        self.prune_on_startup_row = Adw.SwitchRow.new()
+        self.prune_on_startup_row.set_title("Prune on startup")
+        self.prune_on_startup_row.set_subtitle("Apply the rules above every time Roseblox opens, so the history file stays bounded between joins.")
+        self.prune_on_startup_row.connect("notify::active", self._network_changed)
+        network_group.add(self.prune_on_startup_row)
+
         self.network_message = Gtk.Label(xalign=0, wrap=True)
         self.network_message.add_css_class("dim-label")
         self.network_message.set_visible(False)
@@ -2710,6 +2722,8 @@ class SettingsPage(Gtk.Box):
             self.record_connections_row.set_active(settings.record_connections)
             self.retention_row.set_value(settings.retention_days)
             self.max_servers_row.set_value(settings.max_servers)
+            self.min_connections_row.set_value(settings.min_connections)
+            self.prune_on_startup_row.set_active(settings.prune_on_startup)
         finally:
             self._network_block = False
 
@@ -2718,6 +2732,8 @@ class SettingsPage(Gtk.Box):
             record_connections=self.record_connections_row.get_active(),
             retention_days=int(self.retention_row.get_value()),
             max_servers=int(self.max_servers_row.get_value()),
+            min_connections=int(self.min_connections_row.get_value()),
+            prune_on_startup=self.prune_on_startup_row.get_active(),
         )
 
     def _network_changed(self, *_args) -> None:

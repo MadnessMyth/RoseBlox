@@ -1,5 +1,6 @@
 import os
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +12,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw  # noqa: E402
 
 from roseblox.backend.network_history import ConnectionRecord, RegionStat  # noqa: E402
+from roseblox.backend.setup import NetworkSettings  # noqa: E402
 from roseblox.pages.networking_page import NetworkingPage  # noqa: E402
 
 
@@ -23,6 +25,7 @@ class FakeStore:
         self.updates = []
         self.deleted = []
         self.cleared = False
+        self.pruned = []
 
     def load(self, *, retention_days=None):
         return list(self._records)
@@ -42,6 +45,10 @@ class FakeStore:
         self.cleared = True
         self._records = []
         self._regions = []
+
+    def prune(self, *, retention_days=None, max_servers=None, min_connections=None):
+        self.pruned.append((retention_days, max_servers, min_connections))
+        return 0
 
 
 class NetworkingPageTests(unittest.TestCase):
@@ -141,6 +148,46 @@ class NetworkingPageTests(unittest.TestCase):
     def _raise(address):
         from roseblox.backend.game_info import GameInfoError
         raise GameInfoError("unreachable")
+
+    def _window_with(self, settings: NetworkSettings):
+        return types.SimpleNamespace(setup_state=types.SimpleNamespace(network_settings=settings))
+
+    def test_prune_runs_on_startup_with_default_settings(self):
+        # Default NetworkSettings has prune_on_startup=True, so the store is pruned once on init.
+        page = self._page(records=[self._record("1.2.3.4")], regions=[])
+        self.assertEqual(len(page.store.pruned), 1)
+        retention, max_servers, min_connections = page.store.pruned[0]
+        self.assertEqual(retention, 30)
+        self.assertEqual(max_servers, 200)
+        self.assertEqual(min_connections, 1)
+
+    def test_prune_skipped_when_prune_on_startup_is_off(self):
+        settings = NetworkSettings(prune_on_startup=False)
+        page = NetworkingPage(
+            self._window_with(settings),
+            store=FakeStore([self._record("1.2.3.4")], []),
+        )
+        self.assertEqual(page.store.pruned, [])
+
+    def test_prune_passes_configured_values(self):
+        settings = NetworkSettings(
+            prune_on_startup=True, retention_days=7, max_servers=50, min_connections=3,
+        )
+        page = NetworkingPage(
+            self._window_with(settings),
+            store=FakeStore([self._record("1.2.3.4")], []),
+        )
+        self.assertEqual(len(page.store.pruned), 1)
+        self.assertEqual(page.store.pruned[0], (7, 50, 3))
+
+    def test_export_button_exists_with_label(self):
+        page = self._page()
+        self.assertTrue(hasattr(page, "export_button"))
+        self.assertEqual(page.export_button.get_label(), "Export")
+
+    def test_export_button_has_tooltip(self):
+        page = self._page()
+        self.assertIn("JSON", page.export_button.get_tooltip_text())
 
 
 if __name__ == "__main__":
