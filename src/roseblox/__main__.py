@@ -6,7 +6,7 @@ import sys
 def main() -> int:
     # The update checker, activity watcher, playtime tracker and microphone command run in the background,
     # so they never load GTK.
-    if sys.argv[1:2] in (["--update-service"], ["--activity-watch"], ["--playtime"], ["--mic"]):
+    if sys.argv[1:2] in (["--update-service"], ["--activity-watch"], ["--playtime"], ["--mic"], ["--freeze"]):
         from .backend.appimage import restore_host_environment
 
         restore_host_environment()
@@ -24,6 +24,10 @@ def main() -> int:
         return run_playtime(sys.argv)
     if sys.argv[1:2] == ["--mic"]:
         from .microphone_service import command_main
+
+        return command_main(sys.argv)
+    if sys.argv[1:2] == ["--freeze"]:
+        from .freeze_service import command_main
 
         return command_main(sys.argv)
     if sys.argv[1:2] == ["--toast"]:

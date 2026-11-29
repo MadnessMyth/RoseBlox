@@ -49,6 +49,7 @@ from ..backend.microphone_sounds import (
     MAX_VOLUME, OFF, ON, SOUND_SUFFIXES, MicrophoneSoundError, SoundPlayer, sound_problem, store_sound,
 )
 from .microphone_hotkey import MicrophoneHotkey
+from .freeze_hotkey import FreezeHotkey
 from ..backend.updates import APP_TITLES, NotificationLog, UpdateCheckerError, _spawn_detached
 from ..activity_service import watcher_arguments
 from ..backend.playtime import PlaytimeError, PlaytimeStore, describe as describe_playtime
@@ -1908,6 +1909,7 @@ class SettingsPage(Gtk.Box):
         self.in_game_warning.set_visible(False)
         self._playing_rows["server_location_in_game"][0].add_prefix(self.in_game_warning)
         self._build_microphone_rows(playing_group)
+        self._build_freeze_rows(playing_group)
         self.playing_message = Gtk.Label(xalign=0, wrap=True)
         self.playing_message.add_css_class("dim-label")
         self.playing_message.set_visible(False)
@@ -2282,6 +2284,8 @@ class SettingsPage(Gtk.Box):
             self._show_network_settings(setup_state.network_settings)
             if setup_state.while_playing.microphone_toggle:
                 self.microphone_hotkey.start()
+            if setup_state.while_playing.freeze_keybind:
+                self.freeze_hotkey.start()
             self._show_skipped_versions(setup_state.skipped_versions)
             self._set_roseblox_updates(setup_state.roseblox_update_checks)
         enabled = bool(setup_state and setup_state.url_handlers_enabled)
@@ -2533,6 +2537,64 @@ class SettingsPage(Gtk.Box):
         self.microphone_warning_row.set_visible(False)
         group.add(self.microphone_warning_row)
 
+    def _build_freeze_rows(self, group: Adw.PreferencesGroup) -> None:
+        self.freeze_row = Adw.ExpanderRow.new()
+        self.freeze_row.set_title("Freeze keybind")
+        self.freeze_row.set_subtitle(
+            "Holds Roblox still with a key, like holding its title bar on Windows. Linux has no such move "
+            "loop, so the whole process is paused; holding it past Roblox's network timeout (~20–30 s) "
+            "drops you from the server."
+        )
+        self.freeze_row.set_show_enable_switch(True)
+        self.freeze_row.set_enable_expansion(False)
+        self.freeze_row.connect("notify::enable-expansion", self._freeze_changed)
+
+        self.freeze_hotkey_row = Adw.ActionRow.new()
+        self.freeze_hotkey_row.set_title("Freeze hotkey")
+        self.freeze_hotkey_row.set_subtitle("Set by your desktop, so it works while Roblox has focus.")
+        self.freeze_hotkey_button = Gtk.Button.new_with_label("Set Hotkey")
+        self.freeze_hotkey_button.set_valign(Gtk.Align.CENTER)
+        self.freeze_hotkey_button.connect("clicked", lambda *_: self.freeze_hotkey.change())
+        self.freeze_hotkey_row.add_suffix(self.freeze_hotkey_button)
+        self._add_inner_row(self.freeze_row, self.freeze_hotkey_row)
+        self.freeze_hotkey = FreezeHotkey(self._freeze_hotkey_changed)
+
+        self.freeze_mode_row = Adw.ComboRow.new()
+        self.freeze_mode_row.set_title("Mode")
+        self.freeze_mode_row.set_model(Gtk.StringList.new([MICROPHONE_MODE_TITLES[mode] for mode in MICROPHONE_MODES]))
+        self.freeze_mode_row.connect("notify::selected", self._freeze_changed)
+        self._add_inner_row(self.freeze_row, self.freeze_mode_row)
+        group.add(self.freeze_row)
+
+    def _freeze_hotkey_changed(self, text: str, can_change: bool) -> None:
+        self.freeze_hotkey_row.set_subtitle(text)
+        self.freeze_hotkey_button.set_visible(not self.freeze_hotkey.unavailable)
+        self.freeze_hotkey_button.set_sensitive(can_change)
+        self.freeze_hotkey_button.set_label("Change Hotkey" if self.freeze_hotkey.trigger else "Set Hotkey")
+
+    def _freeze_changed(self, *_args) -> None:
+        if self._playing_block:
+            return
+        mode = MICROPHONE_MODES[min(self.freeze_mode_row.get_selected(), len(MICROPHONE_MODES) - 1)]
+        enabled = self.freeze_row.get_enable_expansion()
+        self._save_while_playing(replace(
+            self._current_while_playing(),
+            freeze_keybind=enabled,
+            freeze_mode=mode,
+        ))
+        if enabled:
+            self.freeze_hotkey.start()
+
+    def _show_freeze(self, settings: WhilePlaying) -> None:
+        self.freeze_row.set_enable_expansion(settings.freeze_keybind)
+        self.freeze_mode_row.set_selected(MICROPHONE_MODES.index(settings.freeze_mode))
+        hold = settings.freeze_mode == MODE_HOLD
+        self.freeze_mode_row.set_subtitle(
+            "Hold the hotkey to freeze Roblox; release it to resume."
+            if hold
+            else "Press the hotkey once to freeze and again to resume."
+        )
+
     def _sound_message(self, text: str) -> None:
         self.playing_message.set_text(f"Microphone sound: {text}")
         self.playing_message.set_visible(True)
@@ -2638,6 +2700,7 @@ class SettingsPage(Gtk.Box):
         self._playing_block = True
         try:
             self._show_microphone(settings)
+            self._show_freeze(settings)
             for field_name, (_row, switch) in self._playing_rows.items():
                 switch.set_active(getattr(settings, field_name))
             if self.discord_id_row is not None and self.discord_id_row.get_text() != settings.discord_application_id:

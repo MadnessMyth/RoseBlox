@@ -424,6 +424,27 @@ class WhilePlayingSettingsTests(unittest.TestCase):
             with self.assertRaises(SetupSettingsError):
                 store.load()
 
+    def test_freeze_settings_round_trip_and_reject_bad_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SetupStore(Path(directory) / "setup.json")
+            defaults = store.load().while_playing
+            self.assertEqual((False, "toggle"), (defaults.freeze_keybind, defaults.freeze_mode))
+            self.assertFalse(defaults.any_enabled)
+            saved = WhilePlaying(freeze_keybind=True, freeze_mode="hold")
+            self.assertTrue(saved.any_enabled)
+            self.assertEqual(saved, store.save_while_playing(saved).while_playing)
+            for bad in (
+                WhilePlaying(freeze_keybind="yes"),
+                WhilePlaying(freeze_mode="sometimes"),
+            ):
+                with self.assertRaises(ValueError):
+                    store.save_while_playing(bad)
+            document = json.loads(store.path.read_text())
+            document["while_playing"]["freeze_mode"] = "sometimes"
+            store.path.write_text(json.dumps(document))
+            with self.assertRaises(SetupSettingsError):
+                store.load()
+
 
 class FakeToast:
     def __init__(self, text):
@@ -1154,6 +1175,52 @@ class WatcherTests(unittest.TestCase):
         self.assertIsNone(watcher.microphone)
 
         self.settings = WhilePlaying(microphone_toggle=True)
+        watcher.poll()
+        second = created[-1]
+        self.assertTrue(second.started)
+        self.start_time = 999
+        self.assertEqual(0, watcher.run())
+        self.assertTrue(second.stopped)
+        self.assertEqual(2, len(created))
+
+    def test_the_freeze_keybind_follows_its_setting_and_stops_with_roblox(self):
+        created = []
+
+        class FakeFreeze:
+            def __init__(self, pid, start_time, mode):
+                self.pid = pid
+                self.start_time = start_time
+                self.modes = [mode]
+                self.started = self.stopped = False
+                created.append(self)
+
+            def start(self):
+                self.started = True
+
+            def configure(self, mode):
+                self.modes.append(mode)
+
+            def stop(self):
+                self.stopped = True
+
+        self.settings = WhilePlaying()
+        watcher = self._watcher(freeze_factory=FakeFreeze)
+        watcher.poll()
+        self.assertEqual([], created)
+        self.settings = WhilePlaying(freeze_keybind=True)
+        watcher.poll()
+        watcher.poll()
+        [first] = created
+        self.assertTrue(first.started)
+        self.assertEqual(["toggle"], first.modes)
+        self.settings = WhilePlaying(freeze_keybind=True, freeze_mode="hold")
+        watcher.poll()
+        self.assertEqual(["toggle", "hold"], first.modes)
+        self.settings = WhilePlaying()
+        watcher.poll()
+        self.assertTrue(first.stopped)
+        self.assertIsNone(watcher.freeze)
+        self.settings = WhilePlaying(freeze_keybind=True)
         watcher.poll()
         second = created[-1]
         self.assertTrue(second.started)

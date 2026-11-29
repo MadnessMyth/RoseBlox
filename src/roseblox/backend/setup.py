@@ -79,6 +79,8 @@ class WhilePlaying:
     microphone_sound_volume: int = DEFAULT_VOLUME
     microphone_sound_on: str = ""
     microphone_sound_off: str = ""
+    freeze_keybind: bool = False
+    freeze_mode: str = MODE_TOGGLE
     server_location_in_game: bool = True
     server_ping: bool = False
     server_ping_constant: bool = False
@@ -93,6 +95,7 @@ class WhilePlaying:
             or self.server_ping
             or self.close_on_leave
             or self.microphone_toggle
+            or self.freeze_keybind
         )
 
     @property
@@ -106,11 +109,14 @@ class WhilePlaying:
             self.discord_presence, self.discord_join_button, self.server_location, self.server_location_in_game,
             self.server_ping, self.server_ping_constant, self.server_ping_yellow, self.server_location_toast,
             self.close_on_leave, self.microphone_toggle, self.microphone_inverted, self.microphone_sounds,
+            self.freeze_keybind,
         ):
             if not isinstance(value, bool):
                 raise ValueError("While Playing switches must be on or off.")
         if self.microphone_mode not in MICROPHONE_MODES:
             raise ValueError("The microphone mode must be Toggle or Hold.")
+        if self.freeze_mode not in MICROPHONE_MODES:
+            raise ValueError("The freeze mode must be Toggle or Hold.")
         validate_release_delay(self.microphone_release_delay_ms)
         validate_volume(self.microphone_sound_volume)
         validate_sound_path(self.microphone_sound_on)
@@ -345,6 +351,8 @@ class SetupStore:
             "microphone_sound_volume": settings.microphone_sound_volume,
             "microphone_sound_on": settings.microphone_sound_on,
             "microphone_sound_off": settings.microphone_sound_off,
+            "freeze_keybind": settings.freeze_keybind,
+            "freeze_mode": settings.freeze_mode,
         })
 
     def save_network_settings(self, settings: NetworkSettings) -> SetupState:
@@ -399,6 +407,7 @@ class SetupStore:
                     "microphone_mode",
                     "microphone_release_delay_ms", "microphone_inverted", "microphone_sounds",
                     "microphone_sound_volume", "microphone_sound_on", "microphone_sound_off",
+                    "freeze_keybind", "freeze_mode",
                 )
             }).validate()
         except ValueError as error:

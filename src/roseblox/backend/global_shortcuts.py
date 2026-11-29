@@ -31,6 +31,9 @@ BIND_TIMEOUT_MS = 10 * 60 * 1000
 MICROPHONE_SHORTCUT = "microphone"
 MICROPHONE_DESCRIPTION = "Roblox microphone (push to talk or toggle)"
 
+FREEZE_SHORTCUT = "freeze"
+FREEZE_DESCRIPTION = "Freeze Roblox (hold or toggle)"
+
 _tokens = itertools.count(1)
 
 

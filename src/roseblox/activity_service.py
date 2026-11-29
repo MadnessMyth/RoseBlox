@@ -134,6 +134,7 @@ class ActivityWatcher:
         process_snapshot=read_process_snapshot,
         kill=os.kill,
         microphone_factory=None,
+        freeze_factory=None,
         overlay: GameOverlay | None = None,
         ping_player_factory=None,
         started_at=process_started_at,
@@ -180,6 +181,9 @@ class ActivityWatcher:
         self.microphone_factory = microphone_factory or _microphone_service
         self.microphone = None
         self._microphone_settings: tuple | None = None
+        self.freeze_factory = freeze_factory or _freeze_service
+        self.freeze = None
+        self._freeze_settings: tuple | None = None
         self.overlay = overlay
         # The overlay once MangoHud stopped taking new configs; it is only removed when the Player has ended.
         self._frozen_overlay: GameOverlay | None = None
@@ -224,6 +228,7 @@ class ActivityWatcher:
         finally:
             self._clear_presence()
             self._stop_microphone()
+            self._stop_freeze()
             self._finish_overlay()
             self._stop_ping_player()
             self._close_notification()
@@ -261,6 +266,25 @@ class ActivityWatcher:
             self.microphone.stop()
             self.microphone = None
             self._microphone_settings = None
+
+    def update_freeze(self) -> None:
+        settings = self.settings()
+        if not settings.freeze_keybind or not self.alive():
+            self._stop_freeze()
+            return
+        wanted = (settings.freeze_mode,)
+        if self.freeze is None:
+            self.freeze = self.freeze_factory(self.pid, self.start_time, settings.freeze_mode)
+            self.freeze.start()
+        elif wanted != self._freeze_settings:
+            self.freeze.configure(settings.freeze_mode)
+        self._freeze_settings = wanted
+
+    def _stop_freeze(self) -> None:
+        if self.freeze is not None:
+            self.freeze.stop()
+            self.freeze = None
+            self._freeze_settings = None
 
     def _source(self) -> LogFollower:
         if self._roblox_log_held or self.clock() < self._log_search_at:
@@ -308,6 +332,7 @@ class ActivityWatcher:
         if self.overlay is not None and any(MANGOHUD_BLACKLISTED in line for line in output):
             self._freeze_overlay()
         self._guarded(self.update_microphone)
+        self._guarded(self.update_freeze)
         if self._banner_until is not None and self.clock() >= self._banner_until:
             self._banner_until = None
             settings = self.settings()
@@ -686,6 +711,12 @@ def _microphone_service(mode: str, release_delay_ms: int, inverted: bool, sounds
     from .microphone_service import MicrophoneService
 
     return MicrophoneService(mode, release_delay_ms, inverted, sounds)
+
+
+def _freeze_service(pid: int, start_time: int, mode: str):
+    from .freeze_service import FreezeService
+
+    return FreezeService(pid, start_time, mode)
 
 
 def _descends_from(pid: int, ancestor: int) -> bool:
