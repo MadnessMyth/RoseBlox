@@ -23,6 +23,7 @@ from .gpu import list_gpus
 from .launch_config import AppLaunchConfig, effective_arguments, effective_environment
 from .library import InstallationRecord, validate_bundle
 from .rosemary_paths import roblox_log_directory
+from .quadra_vr import VrConfig as QuadraVrConfig, environment as quadra_vr_environment, opengl_fastflags
 
 
 @dataclass(frozen=True)
@@ -443,6 +444,72 @@ def _open_launch_log(log_directory: Path, app_type: str):
         return path, stream
 
 
+_QUADRA_VR_TRIGGER = "ROSEBLOX_QUADRA_VR"
+_TRUTHY = ("1", "true", "yes", "on")
+
+
+def _quadra_vr_env_block(
+    quadra_vr: bool | QuadraVrConfig | None, rosemary_executable: str
+) -> dict[str, str]:
+    """Resolve the ``quadra_vr`` launch option into a Quadra VR environment block.
+
+    ``True`` or an explicit :class:`QuadraVrConfig` enables VR; the
+    ``ROSEBLOX_QUADRA_VR`` environment variable is read as an override so a launch
+    can be smoke-tested (``ROSEBLOX_QUADRA_VR=1 roseblox``) before any UI wires the
+    preference. Returns ``{}`` when VR is off or unavailable (the Quadra dylib is
+    missing, or the Rosemary binary lacks the ``ROSEMARY_DYLD_INSERT_FORCE``
+    marker), so the launch silently falls back to non-VR.
+    """
+    config: QuadraVrConfig | None = None
+    if isinstance(quadra_vr, QuadraVrConfig):
+        config = quadra_vr
+    elif quadra_vr is True:
+        config = QuadraVrConfig()
+    elif os.environ.get(_QUADRA_VR_TRIGGER, "").lower() in _TRUTHY:
+        config = QuadraVrConfig()
+    if config is None:
+        return {}
+    if config.rosemary_binary is None:
+        config = QuadraVrConfig(
+            mode=config.mode,
+            scale=config.scale,
+            zink=config.zink,
+            rosemary_binary=Path(rosemary_executable),
+        )
+    return quadra_vr_environment(config)
+
+
+def _merge_quadra_vr_environment(environment: dict[str, str], vr_env: Mapping[str, str]) -> None:
+    """Fold Quadra's VR variables into the Rosemary environment in place.
+
+    ``ROSEMARY_ENVIRON`` is a newline-joined ``KEY=value`` blob that carries
+    variables into the macOS guest; the VR dylib reads ``QUADRA_VR``,
+    ``QUADRA_VR_SCALE`` and ``QUADRA_XR_RUNTIME_JSON`` from it. Those lines are
+    merged into any blob the user's ``guest_environment`` already produced (later
+    keys win, deduplicated by name) rather than overwriting it. The remaining
+    host-side VR variables (``ROSEMARY_DYLD_INSERT_LIBRARIES``,
+    ``ROSEMARY_DYLD_INSERT_FORCE``, ``SDL_VIDEO_FORCE_EGL``, zink/Mesa) are set
+    directly. None of these names are accepted by the user-facing env editor
+    (they are in ``_LIBRARY_INJECTION`` / ``_DEDICATED_CONTROLS``), which is why
+    VR injection lives here and not in ``effective_environment``.
+    """
+    from .launch_config import GUEST_ENVIRONMENT_VARIABLE
+
+    guest_blob = vr_env.get(GUEST_ENVIRONMENT_VARIABLE, "")
+    if guest_blob:
+        lines: dict[str, str] = {}
+        for line in environment.get(GUEST_ENVIRONMENT_VARIABLE, "").splitlines():
+            if line.strip():
+                lines[line.split("=", 1)[0]] = line
+        for line in guest_blob.splitlines():
+            if line.strip():
+                lines[line.split("=", 1)[0]] = line
+        environment[GUEST_ENVIRONMENT_VARIABLE] = "\n".join(lines.values())
+    for name, value in vr_env.items():
+        if name != GUEST_ENVIRONMENT_VARIABLE:
+            environment[name] = value
+
+
 def launch_application(
     installation: InstallationRecord | Mapping[str, object],
     rosemary_status: RosemaryStatus | None = None,
@@ -455,6 +522,7 @@ def launch_application(
     direct: bool = False,
     in_game_banner: bool = False,
     bundle_path_override: str | Path | None = None,
+    quadra_vr: bool | QuadraVrConfig | None = None,
 ) -> LaunchSession:
     """Start Rosemary asynchronously and return a bundle-bound process session.
 
@@ -491,14 +559,28 @@ def launch_application(
         gpus = list_gpus() if launch_config.gpu else []
         environment = effective_environment(launch_config, environment, gpus)
         guest_arguments = (*guest_arguments, *effective_arguments(launch_config, app_type))
+        fast_flags = dict(launch_config.fast_flags)
+    else:
+        fast_flags = {}
+    vr_env = _quadra_vr_env_block(quadra_vr, status.executable)
+    environment.pop(_QUADRA_VR_TRIGGER, None)
+    if vr_env:
+        # Quadra forces the OpenGL renderer so the injected VR dylib's GL hooks
+        # land; FastFlags are string-valued in Roseblox's store, and setdefault
+        # keeps any flag the user set explicitly.
+        for flag in opengl_fastflags():
+            fast_flags.setdefault(flag, "true")
+    if fast_flags:
         try:
             write_bundle_flags(
                 bundle_path,
-                launch_config.fast_flags,
+                fast_flags,
                 flag_backup_directory or default_flag_backup_directory(),
             )
         except FastFlagError as error:
             raise RosemaryUnavailableError(f"Could not apply FastFlags: {error}") from error
+    if vr_env:
+        _merge_quadra_vr_environment(environment, vr_env)
     try:
         arguments = build_launch_arguments(status.executable, bundle_path, guest_arguments, direct=direct)
     except ValueError as error:
