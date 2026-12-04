@@ -159,6 +159,95 @@ class NetworkSettings:
 
 
 @dataclass(frozen=True)
+class IntegrationEntry:
+    """One user-configured integration: a named mod with a kind and free-form config.
+
+    ``kind`` names the integration (for example ``null_bind_dive``); ``config`` carries
+    the kind-specific settings as a JSON-serializable mapping. ``enabled`` turns the
+    integration on without deleting its config.
+    """
+
+    name: str = ""
+    kind: str = ""
+    enabled: bool = False
+    config: dict[str, object] = field(default_factory=dict)
+
+    def validate(self) -> "IntegrationEntry":
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("An integration needs a name.")
+        if not isinstance(self.kind, str) or not self.kind:
+            raise ValueError("An integration needs a kind.")
+        if not isinstance(self.enabled, bool):
+            raise ValueError("An integration's enabled setting must be on or off.")
+        if not isinstance(self.config, dict):
+            raise ValueError("An integration's config must be a mapping of names to values.")
+        if any(not isinstance(key, str) or not key for key in self.config):
+            raise ValueError("An integration's config keys must be non-empty text.")
+        try:
+            json.dumps(self.config)
+        except (TypeError, ValueError) as error:
+            raise ValueError("An integration's config must be JSON-serializable.") from error
+        return self
+
+    def to_document(self) -> dict:
+        return {"name": self.name, "kind": self.kind, "enabled": self.enabled, "config": dict(self.config)}
+
+    @classmethod
+    def from_document(cls, document: object) -> "IntegrationEntry":
+        if not isinstance(document, dict):
+            raise ValueError("A saved integration is not a JSON object.")
+        return cls(
+            name=document.get("name", ""),
+            kind=document.get("kind", ""),
+            enabled=document.get("enabled", False),
+            config=dict(document.get("config") or {}),
+        ).validate()
+
+
+@dataclass(frozen=True)
+class Integrations:
+    """User-configured integrations: named mods applied at launch, off until enabled.
+
+    Entries are ordered and uniquely named; ``any_enabled`` is what the launch path
+    checks before doing integration work.
+    """
+
+    entries: tuple[IntegrationEntry, ...] = ()
+
+    @property
+    def any_enabled(self) -> bool:
+        return any(entry.enabled for entry in self.entries)
+
+    def validate(self) -> "Integrations":
+        names: set[str] = set()
+        for entry in self.entries:
+            if not isinstance(entry, IntegrationEntry):
+                raise ValueError("An integration entry is malformed.")
+            entry.validate()
+            if entry.name in names:
+                raise ValueError(f"Two integrations share the name {entry.name!r}; names must be unique.")
+            names.add(entry.name)
+        return self
+
+    def to_document(self) -> list[dict]:
+        return [entry.to_document() for entry in self.entries]
+
+    @classmethod
+    def from_document(cls, document: object) -> "Integrations":
+        if document is None:
+            return cls()
+        if not isinstance(document, dict):
+            raise ValueError("Saved integrations are malformed.")
+        raw_entries = document.get("entries")
+        if raw_entries is None:
+            return cls()
+        if not isinstance(raw_entries, list):
+            raise ValueError("Saved integrations are malformed.")
+        entries = tuple(IntegrationEntry.from_document(entry) for entry in raw_entries)
+        return cls(entries=entries).validate()
+
+
+@dataclass(frozen=True)
 class SetupState:
     onboarding_completed: bool = False
     url_handlers_enabled: bool = False
@@ -175,6 +264,7 @@ class SetupState:
     expanded_sections: dict[str, bool] = field(default_factory=dict)
     while_playing: WhilePlaying = field(default_factory=WhilePlaying)
     network_settings: NetworkSettings = field(default_factory=NetworkSettings)
+    integrations: Integrations = field(default_factory=Integrations)
 
     def close_preference(self, app_type: str) -> ClosePreference:
         return self.close_after_launch.get(app_type, ClosePreference())
@@ -235,6 +325,7 @@ class SetupStore:
             expanded_sections=self._expanded_sections(document.get("expanded_sections", {})),
             while_playing=self._while_playing(document.get("while_playing", {})),
             network_settings=self._network_settings(document.get("network_settings", {})),
+            integrations=self._integrations(document.get("integrations", {})),
         )
 
     def complete_onboarding(self) -> SetupState:
@@ -365,6 +456,10 @@ class SetupStore:
             "min_connections": settings.min_connections,
         })
 
+    def save_integrations(self, integrations: Integrations) -> SetupState:
+        integrations.validate()
+        return self._update(integrations={"entries": integrations.to_document()})
+
     def save_section_expanded(self, section: str, expanded: bool) -> SetupState:
         if not isinstance(section, str) or not section or not isinstance(expanded, bool):
             raise ValueError("Invalid Settings section state.")
@@ -432,6 +527,14 @@ class SetupStore:
                 prune_on_startup=prune if isinstance(prune, bool) else defaults.prune_on_startup,
                 min_connections=min_connections if isinstance(min_connections, int) and not isinstance(min_connections, bool) else defaults.min_connections,
             ).validate()
+        except ValueError as error:
+            raise invalid from error
+
+    @staticmethod
+    def _integrations(value: object) -> Integrations:
+        invalid = SetupSettingsError("Saved integration settings are invalid; the file was not changed.")
+        try:
+            return Integrations.from_document(value).validate()
         except ValueError as error:
             raise invalid from error
 

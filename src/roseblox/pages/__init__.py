@@ -32,6 +32,12 @@ PAGE_DEFINITIONS = (
         "network-wireless-symbolic",
         "Roblox servers you have connected to, their regions and ping.",
     ),
+    (
+        "integrations",
+        "Integrations",
+        "system-extension-symbolic",
+        "Optional mods and behaviors applied when Roblox launches through Roseblox.",
+    ),
     ("settings", "Settings", "emblem-system-symbolic", "Configure Roseblox and its Rosemary integration."),
 )
 
@@ -90,6 +96,15 @@ def create_page(
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(NetworkingPage(window))
+        scroller.set_hexpand(True)
+        scroller.set_vexpand(True)
+        return scroller
+    if page_id == "integrations":
+        from .integrations_page import IntegrationsPage
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_child(IntegrationsPage(window, setup_store=setup_store))
         scroller.set_hexpand(True)
         scroller.set_vexpand(True)
         return scroller
