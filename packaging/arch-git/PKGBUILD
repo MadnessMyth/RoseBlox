@@ -1,7 +1,7 @@
 # Maintainer: Roseblox contributors
 pkgname=roseblox-git
 _pkgname=roseblox
-pkgver=0.7.0
+pkgver=0.7.0.r7.g8e4be47
 pkgrel=1
 pkgdesc='Native GTK launcher and installation manager for Roblox through Rosemary (latest master)'
 arch=('any')
@@ -20,7 +20,7 @@ optdepends=(
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 
-source=("RoseBlox::git+https://github.com/MadnessMyth/RoseBlox.git#branch=master")
+source=("RoseBlox::git+file:///home/madnessmyth/roseblox-work/RoseBlox")
 sha256sums=('SKIP')
 
 pkgver() {
