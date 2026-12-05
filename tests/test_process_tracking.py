@@ -40,7 +40,8 @@ class ProcessSessionTrackerTests(unittest.TestCase):
         self.assertEqual(len(published), 1)
         self.assertIsInstance(published[0], ProcessTrackingUpdate)
         self.assertEqual(published[0].installation_id, "player-1")
-        self.assertIs(published[0].session, session)
+        self.assertEqual(published[0].session_token, id(session))
+        self.assertFalse(hasattr(published[0], "session"))
         self.assertIs(published[0].snapshot, snapshot)
         self.assertIsNone(published[0].error)
 
@@ -210,10 +211,13 @@ class ProcessSessionTrackerTests(unittest.TestCase):
         self.assertTrue(entered.wait(1))
         running["value"] = False
         deadline = time.monotonic() + 1
+        restarted = False
         while time.monotonic() < deadline:
-            if tracker.unregister("player-1", session):
+            if tracker.register("player-1", session):
+                restarted = True
                 break
             time.sleep(0.01)
         tracker.stop()
 
+        self.assertTrue(restarted, "worker did not release its registration after session exit")
         self.assertTrue(published)
