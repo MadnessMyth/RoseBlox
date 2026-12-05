@@ -18,9 +18,10 @@ from .rosemary_processes import (
 class ProcessTrackingUpdate:
     """Latest process-discovery result for one Roseblox launch session.
 
-    On a transient query error, snapshot retains the last successful result.
-    A consumer must still treat it as observational data, not current authority
-    for a process operation.
+    ``session_token`` is an opaque, process-local identity token used only to
+    reject stale queued updates; it is not a process identifier. On a transient
+    query error, snapshot retains the last successful result. Consumers must
+    treat it as observational data, not current authority for a process action.
     """
 
     installation_id: str
