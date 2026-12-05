@@ -1256,6 +1256,7 @@ class RealWindowTests(unittest.TestCase):
         window = self._loaded_window()
         session = SimpleNamespace()
         window.process_sessions["installation"] = session
+        window.set_visible(True)
         application = Mock()
         with patch.object(window, "get_application", return_value=application), patch.object(
             window._process_tracker, "stop"
@@ -1289,6 +1290,34 @@ class RealWindowTests(unittest.TestCase):
         stop.assert_called_once_with()
 
 class EntryPointTests(unittest.TestCase):
+    def test_activation_reopens_the_same_window_while_a_session_is_running(self):
+        from roseblox.application import RosebloxApplication
+
+        window = Mock()
+        window._window_closed = True
+        window.process_sessions = {"installation": object()}
+        application = SimpleNamespace(_main_window=window)
+        with patch("roseblox.application.RosebloxWindow") as create_window:
+            RosebloxApplication._on_activate(application, application)
+        self.assertIs(application._main_window, window)
+        window.reopen.assert_called_once_with()
+        window.present.assert_called_once_with()
+        create_window.assert_not_called()
+
+    def test_activation_replaces_a_closed_window_after_all_sessions_end(self):
+        from roseblox.application import RosebloxApplication
+
+        old_window = Mock()
+        old_window._window_closed = True
+        old_window.process_sessions = {}
+        new_window = Mock()
+        application = SimpleNamespace(_main_window=old_window)
+        with patch("roseblox.application.RosebloxWindow", return_value=new_window) as create_window:
+            RosebloxApplication._on_activate(application, application)
+        create_window.assert_called_once_with(application=application)
+        self.assertIs(application._main_window, new_window)
+        new_window.present.assert_called_once_with()
+
     def test_links_are_accepted_bare_or_after_the_option(self):
         from roseblox.command_line import roblox_url_from_arguments
 
