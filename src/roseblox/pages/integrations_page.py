@@ -1,11 +1,4 @@
-"""Integrations: optional mods and behaviors applied when Roblox launches.
-
-Each integration is a named entry with a ``kind`` (naming the mod, such as a future
-``null_bind_dive``), an ``enabled`` switch and a free-form ``config`` mapping. Entries
-persist through :class:`roseblox.backend.setup.SetupStore` and round-trip to the setup
-JSON. This page only manages the list -- applying integrations at launch is handled
-separately, keyed off ``setup_state.integrations.any_enabled``.
-"""
+"""Manage configured integrations and inspect discovered integration packages."""
 
 from __future__ import annotations
 
@@ -17,6 +10,7 @@ gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk  # noqa: E402
 
+from ..backend.integration_reconciliation import reconcile_integrations  # noqa: E402
 from ..backend.setup import (  # noqa: E402
     Integrations,
     IntegrationEntry,
@@ -26,7 +20,7 @@ from ..backend.setup import (  # noqa: E402
 
 
 class IntegrationsPage(Gtk.Box):
-    """A list of configured integrations with add, toggle and remove controls."""
+    """Manage saved integrations and display installed integration packages."""
 
     def __init__(self, window, *, setup_store: SetupStore | None = None) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=24)
@@ -37,16 +31,16 @@ class IntegrationsPage(Gtk.Box):
         self.set_margin_end(28)
         self.window = window
         self.setup_store = setup_store or SetupStore()
-        self._rows: list[Adw.ActionRow] = []
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         heading = Gtk.Label(label="Integrations", xalign=0, hexpand=True)
         heading.add_css_class("title-1")
         header.append(heading)
+
         self.add_button = Gtk.Button(label="Add integration")
         self.add_button.add_css_class("suggested-action")
         self.add_button.set_valign(Gtk.Align.CENTER)
-        self.add_button.set_tooltip_text("Add a new integration")
+        self.add_button.set_tooltip_text("Add an unbound integration placeholder")
         self.add_button.connect("clicked", self._on_add)
         header.append(self.add_button)
         self.append(header)
@@ -59,8 +53,26 @@ class IntegrationsPage(Gtk.Box):
         self.append(
             self._section(
                 "Configured integrations",
-                "Mods and behaviors applied when Roblox launches through Roseblox.",
+                "Saved integrations and their current installation status.",
                 self.entries_list,
+            )
+        )
+
+        self.discovered_list = self._boxed_list()
+        self.append(
+            self._section(
+                "Newly discovered",
+                "Installed packages not yet added to your configuration. Adding one does not enable it.",
+                self.discovered_list,
+            )
+        )
+
+        self.issues_list = self._boxed_list()
+        self.append(
+            self._section(
+                "Discovery issues",
+                "Packages that could not be loaded or did not pass validation.",
+                self.issues_list,
             )
         )
 
@@ -68,18 +80,36 @@ class IntegrationsPage(Gtk.Box):
 
     # --- layout helpers -----------------------------------------------------
 
-    def _boxed_list(self) -> Gtk.ListBox:
+    @staticmethod
+    def _boxed_list() -> Gtk.ListBox:
         listbox = Gtk.ListBox()
         listbox.set_selection_mode(Gtk.SelectionMode.NONE)
         listbox.add_css_class("boxed-list")
         return listbox
 
-    def _section(self, title: str, subtitle: str, content: Gtk.Widget) -> Adw.PreferencesGroup:
+    @staticmethod
+    def _section(title: str, subtitle: str, content: Gtk.Widget) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup()
         group.set_title(title)
         group.set_description(subtitle)
         group.add(content)
         return group
+
+    @staticmethod
+    def _clear_list(listbox: Gtk.ListBox) -> None:
+        child = listbox.get_first_child()
+        while child is not None:
+            next_child = child.get_next_sibling()
+            listbox.remove(child)
+            child = next_child
+
+    @staticmethod
+    def _empty_row(title: str, subtitle: str) -> Adw.ActionRow:
+        row = Adw.ActionRow()
+        row.set_title(title)
+        row.set_subtitle(subtitle)
+        row.set_activatable(False)
+        return row
 
     # --- state --------------------------------------------------------------
 
@@ -91,38 +121,133 @@ class IntegrationsPage(Gtk.Box):
 
     def _refresh(self) -> None:
         integrations = self._current()
-        child = self.entries_list.get_first_child()
-        while child is not None:
-            next_child = child.get_next_sibling()
-            self.entries_list.remove(child)
-            child = next_child
-        self._rows.clear()
+        discovery = getattr(self.window, "integration_discovery", None)
+        manager = getattr(self.window, "integration_runtime_manager", None)
 
-        if not integrations.entries:
-            empty = Adw.ActionRow()
-            empty.set_title("No integrations configured yet")
-            empty.set_subtitle("Add one to apply a mod or behavior when Roblox launches.")
-            empty.set_activatable(False)
-            self.entries_list.append(empty)
-            self.summary_label.set_label("No integrations configured")
+        self._clear_list(self.entries_list)
+        self._clear_list(self.discovered_list)
+        self._clear_list(self.issues_list)
+
+        if discovery is None:
+            self.entries_list.append(
+                self._empty_row(
+                    "Integration discovery unavailable",
+                    "Installed packages have not been discovered yet.",
+                )
+            )
+            self.discovered_list.append(
+                self._empty_row("No packages to display", "Discovery is not available.")
+            )
+            self.issues_list.append(
+                self._empty_row("No discovery information", "Discovery has not run yet.")
+            )
+            self.summary_label.set_label("Integration discovery unavailable")
             return
 
-        for entry in integrations.entries:
-            row = self._build_row(entry)
-            self.entries_list.append(row)
-            self._rows.append(row)
+        reconciliation = reconcile_integrations(integrations, discovery)
+        failed_ids = set(manager.failed_ids) if manager is not None else set()
 
-        count = len(integrations.entries)
-        enabled = sum(1 for entry in integrations.entries if entry.enabled)
+        configured = [
+            item for item in reconciliation.entries
+            if item.configured_entry is not None
+        ]
+        newly_discovered = reconciliation.new
+
+        for item in configured:
+            entry = item.configured_entry
+            assert entry is not None
+            self.entries_list.append(
+                self._build_configured_row(
+                    entry,
+                    item.status,
+                    item.package_id in failed_ids if item.package_id is not None else False,
+                )
+            )
+
+        if not configured:
+            self.entries_list.append(
+                self._empty_row(
+                    "No integrations configured yet",
+                    "Add an installed integration below, or create an unbound placeholder.",
+                )
+            )
+
+        for item in newly_discovered:
+            assert item.integration is not None
+
+            try:
+                manifest = item.integration.describe().validate()
+                display_name = manifest.name
+                description = manifest.description
+            except Exception:
+                display_name = item.package_id or "Unknown integration"
+                description = "Integration metadata could not be loaded."
+
+            self.discovered_list.append(
+                self._build_discovered_row(
+                    item.package_id,
+                    display_name,
+                    description,
+                )
+            )
+
+        if not newly_discovered:
+            self.discovered_list.append(
+                self._empty_row(
+                    "No new integrations found",
+                    "All discovered packages are already represented in your configuration.",
+                )
+            )
+
+        for issue in reconciliation.discovery_issues:
+            row = self._empty_row(issue.entry_point, issue.message)
+            self.issues_list.append(row)
+
+        if not reconciliation.discovery_issues:
+            self.issues_list.append(
+                self._empty_row("No discovery issues", "All discovered packages passed validation.")
+            )
+
+        configured_count = len(configured)
+        enabled_count = sum(
+            1 for item in configured
+            if item.configured_entry is not None and item.configured_entry.enabled
+        )
+        failed_count = sum(1 for item in configured if (
+            item.package_id is not None and item.package_id in failed_ids
+        ))
+
         self.summary_label.set_label(
-            f"{count} integration{'s' if count != 1 else ''} configured, {enabled} enabled"
+            f"{configured_count} configured · {enabled_count} enabled · "
+            f"{len(newly_discovered)} new · {len(reconciliation.missing)} missing · "
+            f"{failed_count} failed"
         )
 
-    def _build_row(self, entry: IntegrationEntry) -> Adw.ActionRow:
+    def _build_configured_row(
+        self,
+        entry: IntegrationEntry,
+        status: str,
+        failed: bool,
+    ) -> Adw.ActionRow:
         row = Adw.ActionRow()
         row.set_title(entry.name)
-        package_label = entry.resolved_package_id or "Unbound placeholder"
-        row.set_subtitle(f"{package_label} — {'enabled' if entry.enabled else 'disabled'}")
+
+        package_id = entry.resolved_package_id
+        if status == "unbound":
+            details = "Unbound placeholder"
+        elif status == "missing":
+            details = "Package not installed"
+        else:
+            details = "Installed"
+
+        details += " · enabled" if entry.enabled else " · disabled"
+        if failed:
+            details += " · runtime failed"
+
+        if package_id:
+            details = f"{package_id} — {details}"
+
+        row.set_subtitle(details)
         row.set_activatable(False)
 
         switch = Gtk.Switch()
@@ -133,10 +258,32 @@ class IntegrationsPage(Gtk.Box):
 
         remove = Gtk.Button.new_from_icon_name("user-trash-symbolic")
         remove.set_valign(Gtk.Align.CENTER)
-        remove.set_tooltip_text("Remove this integration")
+        remove.set_tooltip_text("Remove this integration configuration")
         remove.add_css_class("flat")
         remove.connect("clicked", self._on_remove, entry.name)
         row.add_suffix(remove)
+        return row
+
+    def _build_discovered_row(
+        self,
+        package_id: str,
+        name: str,
+        description: str,
+    ) -> Adw.ActionRow:
+        row = Adw.ActionRow()
+        row.set_title(name)
+        subtitle = package_id
+        if description:
+            subtitle = f"{package_id} — {description}"
+        row.set_subtitle(subtitle)
+        row.set_activatable(False)
+
+        add = Gtk.Button(label="Add")
+        add.set_valign(Gtk.Align.CENTER)
+        add.add_css_class("suggested-action")
+        add.set_tooltip_text("Save this integration as disabled")
+        add.connect("clicked", self._on_add_discovered, package_id, name)
+        row.add_suffix(add)
         return row
 
     # --- actions ------------------------------------------------------------
@@ -149,7 +296,38 @@ class IntegrationsPage(Gtk.Box):
         while name in existing:
             name = f"New integration {index}"
             index += 1
-        entries = (*integrations.entries, IntegrationEntry(name=name, kind="placeholder", enabled=False))
+        entries = (
+            *integrations.entries,
+            IntegrationEntry(name=name, kind="placeholder", enabled=False),
+        )
+        self._save(Integrations(entries=entries))
+
+    def _on_add_discovered(
+        self,
+        _button: Gtk.Button,
+        package_id: str,
+        display_name: str,
+    ) -> None:
+        integrations = self._current()
+
+        if any(entry.resolved_package_id == package_id for entry in integrations.entries):
+            self._refresh()
+            return
+
+        existing_names = {entry.name for entry in integrations.entries}
+        name = display_name
+        if name in existing_names:
+            name = f"{display_name} ({package_id})"
+
+        entries = (
+            *integrations.entries,
+            IntegrationEntry(
+                name=name,
+                package_id=package_id,
+                enabled=False,
+                config={},
+            ),
+        )
         self._save(Integrations(entries=entries))
 
     def _on_toggle(self, _switch: Gtk.Switch, state: bool, name: str) -> None:
