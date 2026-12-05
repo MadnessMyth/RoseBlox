@@ -14,17 +14,25 @@ from pathlib import Path
 from .microphone import DEFAULT_RELEASE_DELAY_MS, MICROPHONE_MODES, MODE_TOGGLE, validate_release_delay
 from .microphone_sounds import DEFAULT_VOLUME, MicrophoneSounds, validate_sound_path, validate_volume
 
-APP_TYPES = ("player", "studio")
+def _is_valid_integration_package_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= 128
+        and "a" <= value[0] <= "z"
+        and all(
+            "a" <= char <= "z" or "0" <= char <= "9" or char in "_.-"
+            for char in value[1:]
+        )
+    )
 
+APP_TYPES = ("player", "studio")
 
 class SetupSettingsError(RuntimeError):
     """Raised when setup preferences cannot safely be read or written."""
 
-
 def default_setup_path() -> Path:
     config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     return config_home / "roseblox" / "setup.json"
-
 
 @dataclass(frozen=True)
 class ClosePreference:
@@ -36,13 +44,11 @@ class ClosePreference:
     def applies(self, from_link: bool) -> bool:
         return self.enabled and (from_link or not self.only_from_link)
 
-
 COLOR_THEMES = ("roseblox", "system")
 COLOR_STYLES = ("dark", "light", "system")
 ACCENT_CHOICES = (
     "roseblox", "system", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate",
 )
-
 
 @dataclass(frozen=True)
 class Appearance:
@@ -56,7 +62,6 @@ class Appearance:
         if self.colors not in COLOR_THEMES or self.style not in COLOR_STYLES or self.accent not in ACCENT_CHOICES:
             raise ValueError("Unknown appearance setting.")
         return self
-
 
 @dataclass(frozen=True)
 class WhilePlaying:
@@ -126,7 +131,6 @@ class WhilePlaying:
             raise ValueError("The Discord application ID must be a number.")
         return self
 
-
 @dataclass(frozen=True)
 class NetworkSettings:
     """How much the Networking tab remembers about servers you join.
@@ -157,26 +161,46 @@ class NetworkSettings:
             raise ValueError("The minimum joins to keep must be a whole number of 1 or more.")
         return self
 
-
 @dataclass(frozen=True)
 class IntegrationEntry:
-    """One user-configured integration: a named mod with a kind and free-form config.
+    """Persisted configuration for one integration package or an unbound placeholder.
 
-    ``kind`` names the integration (for example ``null_bind_dive``); ``config`` carries
-    the kind-specific settings as a JSON-serializable mapping. ``enabled`` turns the
-    integration on without deleting its config.
+    ``package_id`` is the stable identity used to match installed packages.
+    ``name`` is a display label. ``kind`` remains temporarily accepted for
+    compatibility with older callers and is migrated to ``package_id`` when
+    reading legacy settings.
     """
 
     name: str = ""
     kind: str = ""
     enabled: bool = False
     config: dict[str, object] = field(default_factory=dict)
+    package_id: str | None = None
+
+    @property
+    def resolved_package_id(self) -> str | None:
+        """Return the canonical ID, including legacy constructor compatibility."""
+        if self.package_id is not None:
+            return self.package_id
+        if self.kind and self.kind != "placeholder":
+            return self.kind
+        return None
 
     def validate(self) -> "IntegrationEntry":
         if not isinstance(self.name, str) or not self.name:
             raise ValueError("An integration needs a name.")
-        if not isinstance(self.kind, str) or not self.kind:
-            raise ValueError("An integration needs a kind.")
+        if not isinstance(self.kind, str):
+            raise ValueError("An integration's legacy kind must be text.")
+        if self.package_id is not None:
+            if not _is_valid_integration_package_id(self.package_id):
+                raise ValueError("An integration needs a valid package ID.")
+            if self.kind and self.kind not in ("placeholder", self.package_id):
+                raise ValueError("The legacy kind conflicts with the package ID.")
+        elif self.kind != "placeholder":
+            if not self.kind:
+                raise ValueError("An integration needs a package ID.")
+            if not _is_valid_integration_package_id(self.kind):
+                raise ValueError("An integration needs a valid package ID.")
         if not isinstance(self.enabled, bool):
             raise ValueError("An integration's enabled setting must be on or off.")
         if not isinstance(self.config, dict):
@@ -190,27 +214,45 @@ class IntegrationEntry:
         return self
 
     def to_document(self) -> dict:
-        return {"name": self.name, "kind": self.kind, "enabled": self.enabled, "config": dict(self.config)}
+        return {
+            "name": self.name,
+            "package_id": self.resolved_package_id,
+            "enabled": self.enabled,
+            "config": dict(self.config),
+        }
 
     @classmethod
     def from_document(cls, document: object) -> "IntegrationEntry":
         if not isinstance(document, dict):
             raise ValueError("A saved integration is not a JSON object.")
+
+        legacy_kind = document.get("kind", "")
+        package_id = document.get("package_id")
+        if package_id is None and legacy_kind != "placeholder":
+            package_id = legacy_kind or None
+
+        config = document.get("config", {})
+        if config is None:
+            config = {}
+        if not isinstance(config, dict):
+            raise ValueError("An integration's config must be a mapping.")
+
         return cls(
             name=document.get("name", ""),
-            kind=document.get("kind", ""),
             enabled=document.get("enabled", False),
-            config=dict(document.get("config") or {}),
+            config=dict(config),
+            package_id=package_id,
+            kind=(
+                "placeholder"
+                if legacy_kind == "placeholder"
+                or ("package_id" in document and package_id is None)
+                else ""
+            ),
         ).validate()
-
 
 @dataclass(frozen=True)
 class Integrations:
-    """User-configured integrations: named mods applied at launch, off until enabled.
-
-    Entries are ordered and uniquely named; ``any_enabled`` is what the launch path
-    checks before doing integration work.
-    """
+    """Ordered integration settings, including settings for currently missing packages."""
 
     entries: tuple[IntegrationEntry, ...] = ()
 
@@ -220,6 +262,7 @@ class Integrations:
 
     def validate(self) -> "Integrations":
         names: set[str] = set()
+        package_ids: set[str] = set()
         for entry in self.entries:
             if not isinstance(entry, IntegrationEntry):
                 raise ValueError("An integration entry is malformed.")
@@ -227,6 +270,12 @@ class Integrations:
             if entry.name in names:
                 raise ValueError(f"Two integrations share the name {entry.name!r}; names must be unique.")
             names.add(entry.name)
+
+            package_id = entry.resolved_package_id
+            if package_id is not None:
+                if package_id in package_ids:
+                    raise ValueError(f"Integration package ID {package_id!r} is configured more than once.")
+                package_ids.add(package_id)
         return self
 
     def to_document(self) -> list[dict]:
@@ -245,7 +294,6 @@ class Integrations:
             raise ValueError("Saved integrations are malformed.")
         entries = tuple(IntegrationEntry.from_document(entry) for entry in raw_entries)
         return cls(entries=entries).validate()
-
 
 @dataclass(frozen=True)
 class SetupState:
@@ -277,16 +325,13 @@ class SetupState:
         """Install new versions of ``app_type`` without asking; only while its update checks are on."""
         return self.checks_updates(app_type) and self.auto_updates.get(app_type, False)
 
-
 _LOCKS: dict[Path, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
-
 
 def _path_lock(path: Path) -> threading.RLock:
     key = path.resolve()
     with _LOCKS_GUARD:
         return _LOCKS.setdefault(key, threading.RLock())
-
 
 class SetupStore:
     """Small atomic JSON store separate from Library and version settings."""

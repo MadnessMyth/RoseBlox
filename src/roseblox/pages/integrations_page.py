@@ -121,7 +121,8 @@ class IntegrationsPage(Gtk.Box):
     def _build_row(self, entry: IntegrationEntry) -> Adw.ActionRow:
         row = Adw.ActionRow()
         row.set_title(entry.name)
-        row.set_subtitle(f"{entry.kind} — {'enabled' if entry.enabled else 'disabled'}")
+        package_label = entry.resolved_package_id or "Unbound placeholder"
+        row.set_subtitle(f"{package_label} — {'enabled' if entry.enabled else 'disabled'}")
         row.set_activatable(False)
 
         switch = Gtk.Switch()

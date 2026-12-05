@@ -216,9 +216,11 @@ class RosebloxWindow(Adw.ApplicationWindow):
         """Discover installed integrations and start enabled packages."""
         self.integration_discovery = discover_integrations()
         enabled_ids = tuple(
-            entry.kind
+            package_id
             for entry in self.setup_state.integrations.entries
             if entry.enabled
+            for package_id in (entry.resolved_package_id,)
+            if package_id is not None
         )
         # Do not expose the GTK window or application internals to packages.
         self.integration_runtime_manager = IntegrationRuntimeManager(
