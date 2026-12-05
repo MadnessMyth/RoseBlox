@@ -245,7 +245,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
                 # after the user closes the launcher window.
                 application.hold()
                 self._held_for_sessions = True
-            else:
+            elif application is None:
                 self.process_tracker.stop()
         else:
             self.process_tracker.stop()
