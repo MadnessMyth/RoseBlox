@@ -30,6 +30,7 @@ class RosebloxApplication(Adw.Application):
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
         )
+        self._main_window: RosebloxWindow | None = None
         self.connect("activate", self._on_activate)
         self.connect("command-line", self._on_command_line)
 
@@ -52,9 +53,12 @@ class RosebloxApplication(Adw.Application):
         self.theme = ThemeManager(display, appearance)
 
     def _on_activate(self, _application: Adw.Application) -> None:
-        window = self.props.active_window
-        if window is None:
+        window = self._main_window
+        if window is None or (window._window_closed and not window.process_sessions):
             window = RosebloxWindow(application=self)
+            self._main_window = window
+        elif window._window_closed:
+            window.reopen()
         window.present()
 
     def _on_command_line(self, _application, command_line) -> int:

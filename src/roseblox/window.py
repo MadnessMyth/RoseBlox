@@ -2,6 +2,8 @@
 
 import threading
 import time
+from collections.abc import Mapping
+from types import MappingProxyType
 
 import gi
 gi.require_version("Adw", "1")
@@ -10,6 +12,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from .backend.installer import InstallerService
 from .backend.library import BundleValidationError, InstallationRecord, LibraryStore, validate_bundle
+from .backend.process_tracking import ProcessSessionTracker, ProcessTrackingUpdate
 from .backend.preferences import (
     PreferredInstallations,
     PreferencesStore,
@@ -79,6 +82,12 @@ class RosebloxWindow(Adw.ApplicationWindow):
         self.rosemary_status = detect_rosemary()
         self.rosemary_appimage = None if self.rosemary_status.available else _found_appimage()
         self.process_sessions = {}
+        self._process_tracking_states: dict[str, ProcessTrackingUpdate] = {}
+        self._process_tracking_listeners = []
+        self._process_tracker = ProcessSessionTracker(self._queue_process_tracking_update)
+        self._held_for_sessions = False
+        self._window_closed = False
+        self.connect("close-request", self._on_close_request)
         self.launching_installations = set()
         self.stopping_installations = set()
         self.copying_installations = set()
@@ -188,6 +197,78 @@ class RosebloxWindow(Adw.ApplicationWindow):
             self._stack.set_visible_child_name("home" if self.setup_state.onboarding_completed else "setup")
         self._visible_page_changed(self._stack)
         self.refresh_pages(reload_library=True, reload_recovery=True, reload_preferences=True)
+
+    @property
+    def process_tracking_states(self) -> Mapping[str, ProcessTrackingUpdate]:
+        """Read-only view of the latest process-tracking updates."""
+        return MappingProxyType(self._process_tracking_states)
+
+    def register_process_session(self, installation_id: str, session) -> None:
+        """Begin background Rosemary process discovery for a verified launch session."""
+        self._process_tracker.register(installation_id, session)
+
+    def unregister_process_session(self, installation_id: str, session=None) -> None:
+        """Stop tracking a session and discard its last published snapshot."""
+        self._process_tracker.unregister(installation_id, session)
+        current = self._process_tracking_states.get(installation_id)
+        if current is not None and (session is None or current.session_token == id(session)):
+            del self._process_tracking_states[installation_id]
+        if self._held_for_sessions and not self.process_sessions:
+            self._process_tracker.stop()
+            self._held_for_sessions = False
+            application = self.get_application()
+            if application is not None:
+                application.release()
+
+    def add_process_tracking_listener(self, listener) -> None:
+        """Subscribe to process tracking updates delivered on the GTK main thread."""
+        if listener not in self._process_tracking_listeners:
+            self._process_tracking_listeners.append(listener)
+
+    def remove_process_tracking_listener(self, listener) -> None:
+        if listener in self._process_tracking_listeners:
+            self._process_tracking_listeners.remove(listener)
+
+    def _queue_process_tracking_update(self, update: ProcessTrackingUpdate) -> None:
+        GLib.idle_add(self._apply_process_tracking_update, update)
+
+    def _apply_process_tracking_update(self, update: ProcessTrackingUpdate) -> bool:
+        current_session = self.process_sessions.get(update.installation_id)
+        if current_session is None or id(current_session) != update.session_token:
+            return GLib.SOURCE_REMOVE
+        self._process_tracking_states[update.installation_id] = update
+        for listener in tuple(self._process_tracking_listeners):
+            try:
+                listener(update)
+            except Exception:
+                # A faulty observer must not interfere with other integrations.
+                continue
+        return GLib.SOURCE_REMOVE
+
+    def _on_close_request(self, _window) -> bool:
+        if self.process_sessions:
+            application = self.get_application()
+            if application is not None and not self._held_for_sessions:
+                # Keep the application and this window alive while sessions are running.
+                application.hold()
+                self._held_for_sessions = True
+            elif application is None:
+                self._process_tracker.stop()
+                return False
+            self._window_closed = True
+            self.set_visible(False)
+            # Prevent GTK from destroying the window that owns the live sessions.
+            return True
+
+        self._window_closed = True
+        self._process_tracker.stop()
+        return False
+
+    def reopen(self) -> None:
+        """Restore the existing window and refresh UI state after it was hidden."""
+        if self._window_closed:
+            self._window_closed = False
+            self.refresh_pages(reload_library=True, reload_recovery=True, reload_preferences=True)
 
     def _visible_page_changed(self, stack, _pspec=None) -> None:
         in_setup = stack.get_visible_child_name() == "setup"

@@ -46,7 +46,12 @@ class ProcessAssociation:
 
 @dataclass(frozen=True, slots=True)
 class SessionProcessSnapshot:
-    """A verified Roblox root and its explicitly associated CrashHandlers."""
+    """A verified Roblox root and its explicitly associated CrashHandlers.
+
+    ``processes`` is the complete Rosemary prefix/server process-table snapshot;
+    entries other than ``root`` and ``crash_handlers`` are not attributed to
+    this Roseblox launch session.
+    """
 
     root: ProcessAssociation
     crash_handlers: tuple[ProcessAssociation, ...]
