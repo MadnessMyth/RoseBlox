@@ -246,19 +246,29 @@ class RosebloxWindow(Adw.ApplicationWindow):
         return GLib.SOURCE_REMOVE
 
     def _on_close_request(self, _window) -> bool:
-        self._window_closed = True
         if self.process_sessions:
             application = self.get_application()
             if application is not None and not self._held_for_sessions:
-                # Keep background tracking (and future session integrations) alive
-                # after the user closes the launcher window.
+                # Keep the application and this window alive while sessions are running.
                 application.hold()
                 self._held_for_sessions = True
             elif application is None:
                 self._process_tracker.stop()
-        else:
-            self._process_tracker.stop()
+                return False
+            self._window_closed = True
+            self.set_visible(False)
+            # Prevent GTK from destroying the window that owns the live sessions.
+            return True
+
+        self._window_closed = True
+        self._process_tracker.stop()
         return False
+
+    def reopen(self) -> None:
+        """Restore the existing window and refresh UI state after it was hidden."""
+        if self._window_closed:
+            self._window_closed = False
+            self.refresh_pages(reload_library=True, reload_recovery=True, reload_preferences=True)
 
     def _visible_page_changed(self, stack, _pspec=None) -> None:
         in_setup = stack.get_visible_child_name() == "setup"
