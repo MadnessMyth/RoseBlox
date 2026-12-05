@@ -20,7 +20,7 @@ optdepends=(
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 
-source=("RoseBlox::git+file:///home/madnessmyth/roseblox-work/RoseBlox")
+source=("RoseBlox::git+https://github.com/MadnessMyth/RoseBlox.git#branch=master")
 sha256sums=('SKIP')
 
 pkgver() {

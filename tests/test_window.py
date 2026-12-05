@@ -745,7 +745,7 @@ class RealWindowTests(unittest.TestCase):
         window = self._loaded_window()
         settings = window.settings_page
         self.assertEqual(
-            ["appearance", "rosemary", "launching", "playing", "links", "updates", "advanced"], list(settings._sections)
+            ["appearance", "rosemary", "launching", "playing", "networking", "links", "updates", "advanced"], list(settings._sections)
         )
         advanced = settings._sections["advanced"]
         self.assertFalse(advanced.expanded)

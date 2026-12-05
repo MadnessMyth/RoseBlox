@@ -570,15 +570,14 @@ def launch_application(
         # keeps any flag the user set explicitly.
         for flag in opengl_fastflags():
             fast_flags.setdefault(flag, "true")
-    if fast_flags:
-        try:
-            write_bundle_flags(
-                bundle_path,
-                fast_flags,
-                flag_backup_directory or default_flag_backup_directory(),
-            )
-        except FastFlagError as error:
-            raise RosemaryUnavailableError(f"Could not apply FastFlags: {error}") from error
+    try:
+        write_bundle_flags(
+            bundle_path,
+            fast_flags,
+            flag_backup_directory or default_flag_backup_directory(),
+        )
+    except FastFlagError as error:
+        raise RosemaryUnavailableError(f"Could not apply FastFlags: {error}") from error
     if vr_env:
         _merge_quadra_vr_environment(environment, vr_env)
     try:
