@@ -159,7 +159,7 @@ class ProcessSessionTracker:
                 except Exception as error:
                     update = ProcessTrackingUpdate(
                         installation_id=installation_id,
-                        session=worker.session,
+                        session_token=id(worker.session),
                         snapshot=last_snapshot,
                         error=f"Unexpected process discovery error: {error}",
                     )
