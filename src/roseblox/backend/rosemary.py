@@ -69,6 +69,7 @@ class LaunchSession:
     roblox_log_directory: Path | None = None
     game_overlay: object | None = None
     game_overlay_problem: str | None = None
+    launch_environment: dict[str, str] | None = None
 
     def output_text(self) -> str:
         """Rosemary's output so far: the end of its log file, or captured pipe output."""
@@ -626,4 +627,5 @@ def launch_application(
         roblox_log_directory=roblox_log_directory(environment) if app_type == "player" else None,
         game_overlay=overlay,
         game_overlay_problem=overlay_problem,
+        launch_environment=environment.copy(),
     )
