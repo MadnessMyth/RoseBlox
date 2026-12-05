@@ -25,7 +25,7 @@ class ProcessTrackingUpdate:
     """
 
     installation_id: str
-    session: LaunchSession
+    session_token: int
     snapshot: SessionProcessSnapshot | None
     error: str | None = None
 
@@ -152,7 +152,7 @@ class ProcessSessionTracker:
                 except (RosemaryProcessError, OSError, ValueError, RuntimeError) as error:
                     update = ProcessTrackingUpdate(
                         installation_id=installation_id,
-                        session=worker.session,
+                        session_token=id(worker.session),
                         snapshot=last_snapshot,
                         error=str(error),
                     )
@@ -167,7 +167,7 @@ class ProcessSessionTracker:
                     last_snapshot = snapshot
                     update = ProcessTrackingUpdate(
                         installation_id=installation_id,
-                        session=worker.session,
+                        session_token=id(worker.session),
                         snapshot=snapshot,
                     )
 
