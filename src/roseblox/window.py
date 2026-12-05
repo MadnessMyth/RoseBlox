@@ -84,6 +84,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
         self._process_tracking_listeners = []
         self.process_tracker = ProcessSessionTracker(self._queue_process_tracking_update)
         self._held_for_sessions = False
+        self._window_closed = False
         self.connect("close-request", self._on_close_request)
         self.launching_installations = set()
         self.stopping_installations = set()
@@ -238,6 +239,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
         return GLib.SOURCE_REMOVE
 
     def _on_close_request(self, _window) -> bool:
+        self._window_closed = True
         if self.process_sessions:
             application = self.get_application()
             if application is not None and not self._held_for_sessions:
