@@ -83,6 +83,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
         self.process_tracking_states: dict[str, ProcessTrackingUpdate] = {}
         self._process_tracking_listeners = []
         self.process_tracker = ProcessSessionTracker(self._queue_process_tracking_update)
+        self._held_for_sessions = False
         self.connect("close-request", self._on_close_request)
         self.launching_installations = set()
         self.stopping_installations = set()
@@ -204,6 +205,12 @@ class RosebloxWindow(Adw.ApplicationWindow):
         current = self.process_tracking_states.get(installation_id)
         if current is not None and (session is None or current.session_token == id(session)):
             del self.process_tracking_states[installation_id]
+        if self._held_for_sessions and not self.process_sessions:
+            self.process_tracker.stop()
+            self._held_for_sessions = False
+            application = self.get_application()
+            if application is not None:
+                application.release()
 
     def add_process_tracking_listener(self, listener) -> None:
         """Subscribe to process tracking updates delivered on the GTK main thread."""
@@ -231,7 +238,17 @@ class RosebloxWindow(Adw.ApplicationWindow):
         return GLib.SOURCE_REMOVE
 
     def _on_close_request(self, _window) -> bool:
-        self.process_tracker.stop()
+        if self.process_sessions:
+            application = self.get_application()
+            if application is not None and not self._held_for_sessions:
+                # Keep background tracking (and future session integrations) alive
+                # after the user closes the launcher window.
+                application.hold()
+                self._held_for_sessions = True
+            else:
+                self.process_tracker.stop()
+        else:
+            self.process_tracker.stop()
         return False
 
     def _visible_page_changed(self, stack, _pspec=None) -> None:
