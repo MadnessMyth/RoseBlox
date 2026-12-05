@@ -2,6 +2,8 @@
 
 import threading
 import time
+from collections.abc import Mapping
+from types import MappingProxyType
 
 import gi
 gi.require_version("Adw", "1")
@@ -80,9 +82,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
         self.rosemary_status = detect_rosemary()
         self.rosemary_appimage = None if self.rosemary_status.available else _found_appimage()
         self.process_sessions = {}
-        self.process_tracking_states: dict[str, ProcessTrackingUpdate] = {}
+        self._process_tracking_states: dict[str, ProcessTrackingUpdate] = {}
         self._process_tracking_listeners = []
-        self.process_tracker = ProcessSessionTracker(self._queue_process_tracking_update)
+        self._process_tracker = ProcessSessionTracker(self._queue_process_tracking_update)
         self._held_for_sessions = False
         self._window_closed = False
         self.connect("close-request", self._on_close_request)
@@ -196,18 +198,23 @@ class RosebloxWindow(Adw.ApplicationWindow):
         self._visible_page_changed(self._stack)
         self.refresh_pages(reload_library=True, reload_recovery=True, reload_preferences=True)
 
+    @property
+    def process_tracking_states(self) -> Mapping[str, ProcessTrackingUpdate]:
+        """Read-only view of the latest process-tracking updates."""
+        return MappingProxyType(self._process_tracking_states)
+
     def register_process_session(self, installation_id: str, session) -> None:
         """Begin background Rosemary process discovery for a verified launch session."""
-        self.process_tracker.register(installation_id, session)
+        self._process_tracker.register(installation_id, session)
 
     def unregister_process_session(self, installation_id: str, session=None) -> None:
         """Stop tracking a session and discard its last published snapshot."""
-        self.process_tracker.unregister(installation_id, session)
-        current = self.process_tracking_states.get(installation_id)
+        self._process_tracker.unregister(installation_id, session)
+        current = self._process_tracking_states.get(installation_id)
         if current is not None and (session is None or current.session_token == id(session)):
-            del self.process_tracking_states[installation_id]
+            del self._process_tracking_states[installation_id]
         if self._held_for_sessions and not self.process_sessions:
-            self.process_tracker.stop()
+            self._process_tracker.stop()
             self._held_for_sessions = False
             application = self.get_application()
             if application is not None:
@@ -229,7 +236,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
         current_session = self.process_sessions.get(update.installation_id)
         if current_session is None or id(current_session) != update.session_token:
             return GLib.SOURCE_REMOVE
-        self.process_tracking_states[update.installation_id] = update
+        self._process_tracking_states[update.installation_id] = update
         for listener in tuple(self._process_tracking_listeners):
             try:
                 listener(update)
@@ -248,9 +255,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
                 application.hold()
                 self._held_for_sessions = True
             elif application is None:
-                self.process_tracker.stop()
+                self._process_tracker.stop()
         else:
-            self.process_tracker.stop()
+            self._process_tracker.stop()
         return False
 
     def _visible_page_changed(self, stack, _pspec=None) -> None:
