@@ -11,6 +11,11 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, GLib, Gtk
 
 from .backend.installer import InstallerService
+from .backend.integrations import (
+    IntegrationRuntimeManager,
+    SessionContext,
+    discover_integrations,
+)
 from .backend.library import BundleValidationError, InstallationRecord, LibraryStore, validate_bundle
 from .backend.process_tracking import ProcessSessionTracker, ProcessTrackingUpdate
 from .backend.preferences import (
@@ -85,6 +90,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
         self._process_tracking_states: dict[str, ProcessTrackingUpdate] = {}
         self._process_tracking_listeners = []
         self._process_tracker = ProcessSessionTracker(self._queue_process_tracking_update)
+        self._integration_session_contexts: dict[str, tuple[object, SessionContext]] = {}
+        self.integration_discovery = None
+        self.integration_runtime_manager = None
         self._held_for_sessions = False
         self._window_closed = False
         self.connect("close-request", self._on_close_request)
@@ -195,6 +203,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
         else:
             self._initial_page_chosen = True
             self._stack.set_visible_child_name("home" if self.setup_state.onboarding_completed else "setup")
+        self._start_integrations()
         self._visible_page_changed(self._stack)
         self.refresh_pages(reload_library=True, reload_recovery=True, reload_preferences=True)
 
@@ -203,13 +212,85 @@ class RosebloxWindow(Adw.ApplicationWindow):
         """Read-only view of the latest process-tracking updates."""
         return MappingProxyType(self._process_tracking_states)
 
-    def register_process_session(self, installation_id: str, session) -> None:
-        """Begin background Rosemary process discovery for a verified launch session."""
+    def _start_integrations(self) -> None:
+        """Discover installed integrations and start enabled packages."""
+        self.integration_discovery = discover_integrations()
+        enabled_ids = tuple(
+            entry.kind
+            for entry in self.setup_state.integrations.entries
+            if entry.enabled
+        )
+        # Do not expose the GTK window or application internals to packages.
+        self.integration_runtime_manager = IntegrationRuntimeManager(
+            self.integration_discovery,
+            object(),
+            enabled_ids,
+        )
+        self.integration_runtime_manager.start_all()
+
+    def shutdown_integrations(self) -> None:
+        """Stop integration runtimes during application shutdown."""
+        manager = self.integration_runtime_manager
+        if manager is not None:
+            manager.stop_all()
+
+    @staticmethod
+    def _make_integration_session_context(
+        installation_id: str,
+        session,
+        app_type: str | None,
+    ) -> SessionContext | None:
+        """Build the limited immutable session metadata exposed to integrations."""
+        if not isinstance(app_type, str) or not app_type:
+            return None
+        try:
+            return SessionContext(
+                session_id=(
+                    f"{installation_id}:{session.process.pid}:"
+                    f"{session.start_time if session.start_time is not None else 'unknown'}"
+                ),
+                installation_id=installation_id,
+                app_type=app_type,
+                pid=session.process.pid,
+                start_time=session.start_time,
+                bundle_path=session.bundle_path,
+                launch_target=session.launch_target,
+            )
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def register_process_session(
+        self,
+        installation_id: str,
+        session,
+        app_type: str | None = None,
+    ) -> None:
+        """Begin process discovery and notify integrations about a launch."""
         self._process_tracker.register(installation_id, session)
+        context = self._make_integration_session_context(
+            installation_id,
+            session,
+            app_type,
+        )
+        if context is not None:
+            self._integration_session_contexts[installation_id] = (session, context)
+            manager = self.integration_runtime_manager
+            if manager is not None:
+                manager.session_started(context)
 
     def unregister_process_session(self, installation_id: str, session=None) -> None:
-        """Stop tracking a session and discard its last published snapshot."""
+        """Stop tracking a session and notify integrations when it ends."""
         self._process_tracker.unregister(installation_id, session)
+
+        registered = self._integration_session_contexts.get(installation_id)
+        if registered is not None:
+            registered_session, context = registered
+            if session is None or registered_session is session:
+                self._integration_session_contexts.pop(installation_id, None)
+                manager = self.integration_runtime_manager
+                if manager is not None:
+                    manager.session_ended(context.session_id)
+
         current = self._process_tracking_states.get(installation_id)
         if current is not None and (session is None or current.session_token == id(session)):
             del self._process_tracking_states[installation_id]

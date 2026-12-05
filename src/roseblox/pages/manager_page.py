@@ -1438,7 +1438,7 @@ class InstallationPage(Gtk.Box):
         self._sessions[installation_id] = session
         register_tracking = getattr(self.window, "register_process_session", None)
         if register_tracking is not None:
-            register_tracking(installation_id, session)
+            register_tracking(installation_id, session, app_type)
         self._refresh_all(reload_library=False)
         center = getattr(self.window, "notification_center", None)
         gamemode_error = getattr(session, "gamemode_error", None)

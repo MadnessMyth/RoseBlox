@@ -1,0 +1,450 @@
+"""Discovery and public contracts for third-party Roseblox integrations.
+
+Entry points are trusted Python code, not a security boundary. Loading an
+in-process integration grants it the permissions of the Roseblox process.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import re
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Mapping, Protocol
+
+
+INTEGRATION_ENTRY_POINT_GROUP = "roseblox.integrations"
+INTEGRATION_API_VERSION = 1
+
+_PACKAGE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
+
+
+class IntegrationError(Exception):
+    """Base exception for integration API errors."""
+
+
+class IntegrationManifestError(IntegrationError, ValueError):
+    """An integration supplied an invalid manifest."""
+
+
+@dataclass(frozen=True, slots=True)
+class IntegrationManifest:
+    """Metadata describing an integration package."""
+
+    package_id: str
+    name: str
+    version: str
+    api_version: int
+    description: str = ""
+    capabilities: tuple[str, ...] = ()
+    settings_schema: Mapping[str, object] = field(default_factory=dict)
+
+    def validate(self) -> IntegrationManifest:
+        if not isinstance(self.package_id, str) or not _PACKAGE_ID_PATTERN.fullmatch(
+            self.package_id
+        ):
+            raise IntegrationManifestError("Invalid integration package ID.")
+
+        for field_name in ("name", "version"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise IntegrationManifestError(
+                    f"Manifest {field_name} must be a non-empty string."
+                )
+
+        if not isinstance(self.api_version, int) or isinstance(self.api_version, bool):
+            raise IntegrationManifestError("Manifest API version must be an integer.")
+
+        if self.api_version < 1:
+            raise IntegrationManifestError("Manifest API version must be positive.")
+
+        if not isinstance(self.description, str):
+            raise IntegrationManifestError("Manifest description must be a string.")
+
+        if not isinstance(self.capabilities, (tuple, list)):
+            raise IntegrationManifestError("Manifest capabilities must be a list or tuple.")
+
+        if any(not isinstance(item, str) or not item.strip() for item in self.capabilities):
+            raise IntegrationManifestError("Manifest capabilities must contain non-empty strings.")
+
+        if len(set(self.capabilities)) != len(self.capabilities):
+            raise IntegrationManifestError("Manifest capabilities must be unique.")
+
+        if not isinstance(self.settings_schema, Mapping):
+            raise IntegrationManifestError("Manifest settings schema must be a mapping.")
+
+        try:
+            schema = json.loads(json.dumps(dict(self.settings_schema)))
+        except (TypeError, ValueError) as error:
+            raise IntegrationManifestError(
+                "Manifest settings schema must contain JSON-compatible values."
+            ) from error
+
+        # Copy caller-owned data so later mutations cannot alter the manifest.
+        return IntegrationManifest(
+            package_id=self.package_id,
+            name=self.name.strip(),
+            version=self.version.strip(),
+            api_version=self.api_version,
+            description=self.description,
+            capabilities=tuple(self.capabilities),
+            settings_schema=MappingProxyType(schema),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionContext:
+    """Read-only snapshot of a Roblox launch session.
+
+    This intentionally excludes Popen, mutable launch configuration,
+    environment dictionaries, and process-control methods.
+    """
+
+    session_id: str
+    installation_id: str
+    app_type: str
+    pid: int
+    start_time: int | None
+    bundle_path: str
+    launch_target: str | None = None
+
+    def __post_init__(self) -> None:
+        for field_name in ("session_id", "installation_id", "app_type", "bundle_path"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} must be a non-empty string.")
+
+        if not isinstance(self.pid, int) or isinstance(self.pid, bool) or self.pid <= 0:
+            raise ValueError("Session PID must be a positive integer.")
+
+        if self.start_time is not None and (
+            not isinstance(self.start_time, int)
+            or isinstance(self.start_time, bool)
+            or self.start_time < 0
+        ):
+            raise ValueError("Session start time must be a non-negative integer or None.")
+
+        if self.launch_target is not None and not isinstance(self.launch_target, str):
+            raise ValueError("Session launch target must be a string or None.")
+
+
+class IntegrationHost(Protocol):
+    """Host services exposed to an integration runtime.
+
+    This interface will be extended deliberately as host capabilities are
+    implemented. It is not a sandbox or a permission-enforcement mechanism.
+    """
+
+
+class IntegrationRuntime(Protocol):
+    """Runtime lifecycle for one enabled integration."""
+
+    def start(self) -> None: ...
+
+    def on_session_started(self, session: SessionContext) -> None: ...
+
+    def on_session_ended(self, session: SessionContext) -> None: ...
+
+    def stop(self) -> None: ...
+
+
+class Integration(Protocol):
+    """Public entry-point contract implemented by an integration package."""
+
+    def describe(self) -> IntegrationManifest: ...
+
+    def create_runtime(self, host: IntegrationHost) -> IntegrationRuntime: ...
+
+
+@dataclass(frozen=True, slots=True)
+class IntegrationIssue:
+    """A package-specific discovery or validation failure."""
+
+    entry_point: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class IntegrationDiscovery:
+    """Result of discovering installed integration packages."""
+
+    integrations: Mapping[str, Integration] = field(default_factory=dict)
+    issues: tuple[IntegrationIssue, ...] = ()
+
+    @property
+    def available_ids(self) -> tuple[str, ...]:
+        return tuple(self.integrations)
+
+
+def discover_integrations(
+    *,
+    api_version: int = INTEGRATION_API_VERSION,
+) -> IntegrationDiscovery:
+    """Discover and validate integrations without aborting on package failures.
+
+    The first valid package registered for an ID wins. A later package with
+    the same ID is reported as a duplicate and is not loaded into the registry.
+    """
+    accepted: dict[str, Integration] = {}
+    issues: list[IntegrationIssue] = []
+
+    try:
+        entry_points = importlib.metadata.entry_points(
+            group=INTEGRATION_ENTRY_POINT_GROUP
+        )
+    except Exception as error:
+        return IntegrationDiscovery(
+            integrations=MappingProxyType({}),
+            issues=(IntegrationIssue(
+                entry_point=INTEGRATION_ENTRY_POINT_GROUP,
+                message=f"Could not enumerate integration entry points: {error}",
+            ),),
+        )
+
+    for entry_point in entry_points:
+        entry_name = str(getattr(entry_point, "name", "<unknown>"))
+
+        try:
+            integration = entry_point.load()
+
+            describe = getattr(integration, "describe", None)
+            create_runtime = getattr(integration, "create_runtime", None)
+            if not callable(describe) or not callable(create_runtime):
+                raise IntegrationManifestError(
+                    "Entry point must expose describe() and create_runtime()."
+                )
+
+            manifest = describe()
+            if not isinstance(manifest, IntegrationManifest):
+                raise IntegrationManifestError(
+                    "describe() must return an IntegrationManifest."
+                )
+
+            manifest = manifest.validate()
+
+            if manifest.api_version != api_version:
+                raise IntegrationManifestError(
+                    f"Incompatible API version {manifest.api_version}; "
+                    f"Roseblox supports version {api_version}."
+                )
+
+            if manifest.package_id != entry_name:
+                raise IntegrationManifestError(
+                    f"Entry-point name {entry_name!r} does not match "
+                    f"manifest ID {manifest.package_id!r}."
+                )
+
+            if manifest.package_id in accepted:
+                raise IntegrationManifestError(
+                    f"Duplicate integration ID {manifest.package_id!r}."
+                )
+
+            accepted[manifest.package_id] = integration
+
+        except Exception as error:
+            issues.append(
+                IntegrationIssue(
+                    entry_point=entry_name,
+                    message=f"{type(error).__name__}: {error}",
+                )
+            )
+
+    return IntegrationDiscovery(
+        integrations=MappingProxyType(accepted),
+        issues=tuple(issues),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class IntegrationRuntimeIssue:
+    """A runtime lifecycle failure isolated to one integration."""
+
+    integration_id: str
+    stage: str
+    message: str
+
+
+class IntegrationRuntimeManager:
+    """Manage enabled integration runtimes and their session notifications.
+
+    Call these methods from the application's main thread. Exceptions from
+    one integration never prevent other integrations from receiving events.
+
+    An integration that fails is disabled for this manager's lifetime.
+    """
+
+    def __init__(
+        self,
+        discovery: IntegrationDiscovery,
+        host: IntegrationHost,
+        enabled_ids: tuple[str, ...] | list[str] | set[str],
+    ) -> None:
+        self._discovery = discovery
+        self._host = host
+        self._enabled_ids = tuple(dict.fromkeys(enabled_ids))
+        self._runtimes: dict[str, IntegrationRuntime] = {}
+        self._failed: set[str] = set()
+        self._sessions: dict[str, SessionContext] = {}
+        self._issues: list[IntegrationRuntimeIssue] = []
+        self._started = False
+        self._stopped = False
+
+    @property
+    def active_ids(self) -> tuple[str, ...]:
+        """Integration IDs whose runtimes started successfully."""
+        return tuple(self._runtimes)
+
+    @property
+    def failed_ids(self) -> frozenset[str]:
+        """Integration IDs disabled after a runtime failure."""
+        return frozenset(self._failed)
+
+    @property
+    def active_sessions(self) -> Mapping[str, SessionContext]:
+        """Read-only view of sessions currently known to the manager."""
+        return MappingProxyType(self._sessions)
+
+    @property
+    def issues(self) -> tuple[IntegrationRuntimeIssue, ...]:
+        return tuple(self._issues)
+
+    def start_all(self) -> None:
+        """Create and start each enabled integration once."""
+        if self._started or self._stopped:
+            return
+
+        self._started = True
+
+        for integration_id in self._enabled_ids:
+            integration = self._discovery.integrations.get(integration_id)
+            if integration is None:
+                self._record_issue(
+                    integration_id,
+                    "discovery",
+                    "Integration is not present in the discovery registry.",
+                )
+                self._failed.add(integration_id)
+                continue
+
+            runtime = None
+            try:
+                runtime = integration.create_runtime(self._host)
+                if runtime is None:
+                    raise TypeError("create_runtime() returned None.")
+
+                for method_name in (
+                    "start",
+                    "on_session_started",
+                    "on_session_ended",
+                    "stop",
+                ):
+                    if not callable(getattr(runtime, method_name, None)):
+                        raise TypeError(
+                            f"Runtime does not implement {method_name}()."
+                        )
+
+                runtime.start()
+                self._runtimes[integration_id] = runtime
+
+            except Exception as error:
+                self._failed.add(integration_id)
+                self._record_issue(integration_id, "start", error)
+                if runtime is not None:
+                    self._stop_failed_runtime(integration_id, runtime)
+
+    def session_started(self, session: SessionContext) -> None:
+        """Publish a newly started session to all healthy runtimes."""
+        if self._stopped:
+            return
+
+        if session.session_id in self._sessions:
+            if self._sessions[session.session_id] == session:
+                return
+            raise ValueError(
+                f"Session ID {session.session_id!r} is already registered."
+            )
+
+        self._sessions[session.session_id] = session
+
+        for integration_id, runtime in tuple(self._runtimes.items()):
+            try:
+                runtime.on_session_started(session)
+            except Exception as error:
+                self._disable_runtime(
+                    integration_id,
+                    runtime,
+                    "session_started",
+                    error,
+                )
+
+    def session_ended(self, session_id: str) -> None:
+        """Publish a session end to all healthy runtimes."""
+        session = self._sessions.pop(session_id, None)
+        if session is None:
+            return
+
+        for integration_id, runtime in tuple(self._runtimes.items()):
+            try:
+                runtime.on_session_ended(session)
+            except Exception as error:
+                self._disable_runtime(
+                    integration_id,
+                    runtime,
+                    "session_ended",
+                    error,
+                )
+
+    def stop_all(self) -> None:
+        """Stop healthy runtimes in reverse startup order."""
+        if self._stopped:
+            return
+
+        self._stopped = True
+
+        for integration_id, runtime in reversed(tuple(self._runtimes.items())):
+            self._runtimes.pop(integration_id, None)
+            try:
+                runtime.stop()
+            except Exception as error:
+                self._record_issue(integration_id, "stop", error)
+
+        self._sessions.clear()
+
+    def _disable_runtime(
+        self,
+        integration_id: str,
+        runtime: IntegrationRuntime,
+        stage: str,
+        error: Exception,
+    ) -> None:
+        self._runtimes.pop(integration_id, None)
+        self._failed.add(integration_id)
+        self._record_issue(integration_id, stage, error)
+        self._stop_failed_runtime(integration_id, runtime)
+
+    def _stop_failed_runtime(
+        self,
+        integration_id: str,
+        runtime: IntegrationRuntime,
+    ) -> None:
+        try:
+            runtime.stop()
+        except Exception as error:
+            self._record_issue(integration_id, "cleanup", error)
+
+    def _record_issue(
+        self,
+        integration_id: str,
+        stage: str,
+        error: Exception | str,
+    ) -> None:
+        self._issues.append(
+            IntegrationRuntimeIssue(
+                integration_id=integration_id,
+                stage=stage,
+                message=f"{type(error).__name__}: {error}"
+                if isinstance(error, Exception)
+                else error,
+            )
+        )

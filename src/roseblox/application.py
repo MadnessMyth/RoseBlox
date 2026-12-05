@@ -52,6 +52,12 @@ class RosebloxApplication(Adw.Application):
             appearance = Appearance()
         self.theme = ThemeManager(display, appearance)
 
+    def do_shutdown(self) -> None:
+        """Stop integration runtimes before the application exits."""
+        if self._main_window is not None:
+            self._main_window.shutdown_integrations()
+        Adw.Application.do_shutdown(self)
+
     def _on_activate(self, _application: Adw.Application) -> None:
         window = self._main_window
         if window is None or (window._window_closed and not window.process_sessions):
