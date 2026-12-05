@@ -1436,6 +1436,9 @@ class InstallationPage(Gtk.Box):
             )
             return GLib.SOURCE_REMOVE
         self._sessions[installation_id] = session
+        register_tracking = getattr(self.window, "register_process_session", None)
+        if register_tracking is not None:
+            register_tracking(installation_id, session)
         self._refresh_all(reload_library=False)
         center = getattr(self.window, "notification_center", None)
         gamemode_error = getattr(session, "gamemode_error", None)
@@ -1521,6 +1524,9 @@ class InstallationPage(Gtk.Box):
             return GLib.SOURCE_REMOVE
         was_stopping = installation_id in self._stopping_ids
         del self._sessions[installation_id]
+        unregister_tracking = getattr(self.window, "unregister_process_session", None)
+        if unregister_tracking is not None:
+            unregister_tracking(installation_id, session)
         self._stopping_ids.discard(installation_id)
         self._refresh_all(reload_library=False)
         if not was_stopping and return_code != 0:
@@ -1541,6 +1547,9 @@ class InstallationPage(Gtk.Box):
     def _stop_finished(self, installation_id: str, session: LaunchSession) -> bool:
         if self._sessions.get(installation_id) is session and session.process.poll() is not None:
             del self._sessions[installation_id]
+            unregister_tracking = getattr(self.window, "unregister_process_session", None)
+            if unregister_tracking is not None:
+                unregister_tracking(installation_id, session)
         self._stopping_ids.discard(installation_id)
         self._refresh_all(reload_library=False)
         return GLib.SOURCE_REMOVE
@@ -1549,6 +1558,9 @@ class InstallationPage(Gtk.Box):
         self._stopping_ids.discard(installation_id)
         if session.process.poll() is not None and self._sessions.get(installation_id) is session:
             del self._sessions[installation_id]
+            unregister_tracking = getattr(self.window, "unregister_process_session", None)
+            if unregister_tracking is not None:
+                unregister_tracking(installation_id, session)
         self._refresh_all(reload_library=False)
         self._show_error("Could not stop Roblox", message)
         return GLib.SOURCE_REMOVE
