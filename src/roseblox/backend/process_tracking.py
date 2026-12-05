@@ -34,6 +34,7 @@ class ProcessTrackingUpdate:
 class _Worker:
     session: LaunchSession
     stop_event: threading.Event
+    thread: threading.Thread | None = None
 
 
 class ProcessSessionTracker:
