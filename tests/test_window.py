@@ -1252,6 +1252,42 @@ class RealWindowTests(unittest.TestCase):
         self.assertTrue(records)
 
 
+    def test_close_hides_the_window_and_keeps_it_alive_for_sessions(self):
+        window = self._loaded_window()
+        session = SimpleNamespace()
+        window.process_sessions["installation"] = session
+        application = Mock()
+        with patch.object(window, "get_application", return_value=application), patch.object(
+            window._process_tracker, "stop"
+        ) as stop:
+            self.assertTrue(window._on_close_request(window))
+        self.assertTrue(window._window_closed)
+        self.assertFalse(window.get_visible())
+        self.assertTrue(window._held_for_sessions)
+        application.hold.assert_called_once_with()
+        stop.assert_not_called()
+        self.assertIs(window.process_sessions["installation"], session)
+
+    def test_reopening_hidden_window_refreshes_pages_without_losing_sessions(self):
+        window = self._loaded_window()
+        session = SimpleNamespace()
+        window.process_sessions["installation"] = session
+        window._window_closed = True
+        with patch.object(window, "refresh_pages") as refresh:
+            window.reopen()
+        self.assertFalse(window._window_closed)
+        self.assertIs(window.process_sessions["installation"], session)
+        refresh.assert_called_once_with(
+            reload_library=True, reload_recovery=True, reload_preferences=True
+        )
+
+    def test_close_without_sessions_stops_tracker_and_allows_window_destruction(self):
+        window = self._loaded_window()
+        with patch.object(window._process_tracker, "stop") as stop:
+            self.assertFalse(window._on_close_request(window))
+        self.assertTrue(window._window_closed)
+        stop.assert_called_once_with()
+
 class EntryPointTests(unittest.TestCase):
     def test_links_are_accepted_bare_or_after_the_option(self):
         from roseblox.command_line import roblox_url_from_arguments
