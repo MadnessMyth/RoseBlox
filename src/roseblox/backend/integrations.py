@@ -9,10 +9,14 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping, Protocol
+from typing import Protocol
 
+from .integration_settings import (
+    validate_settings_schema,
+)
 
 INTEGRATION_ENTRY_POINT_GROUP = "roseblox.integrations"
 INTEGRATION_API_VERSION = 1
@@ -38,7 +42,9 @@ class IntegrationManifest:
     api_version: int
     description: str = ""
     capabilities: tuple[str, ...] = ()
-    settings_schema: Mapping[str, object] = field(default_factory=dict)
+    settings_schema: Mapping[str, object] = field(
+        default_factory=lambda: {"version": 1, "fields": []}
+    )
 
     def validate(self) -> IntegrationManifest:
         if not isinstance(self.package_id, str) or not _PACKAGE_ID_PATTERN.fullmatch(
@@ -63,25 +69,33 @@ class IntegrationManifest:
             raise IntegrationManifestError("Manifest description must be a string.")
 
         if not isinstance(self.capabilities, (tuple, list)):
-            raise IntegrationManifestError("Manifest capabilities must be a list or tuple.")
+            raise IntegrationManifestError(
+                "Manifest capabilities must be a list or tuple."
+            )
 
-        if any(not isinstance(item, str) or not item.strip() for item in self.capabilities):
-            raise IntegrationManifestError("Manifest capabilities must contain non-empty strings.")
+        if any(
+            not isinstance(item, str) or not item.strip() for item in self.capabilities
+        ):
+            raise IntegrationManifestError(
+                "Manifest capabilities must contain non-empty strings."
+            )
 
         if len(set(self.capabilities)) != len(self.capabilities):
             raise IntegrationManifestError("Manifest capabilities must be unique.")
 
         if not isinstance(self.settings_schema, Mapping):
-            raise IntegrationManifestError("Manifest settings schema must be a mapping.")
+            raise IntegrationManifestError(
+                "Manifest settings schema must be a mapping."
+            )
 
         try:
             schema = json.loads(json.dumps(dict(self.settings_schema)))
+            schema = validate_settings_schema(schema)
         except (TypeError, ValueError) as error:
             raise IntegrationManifestError(
-                "Manifest settings schema must contain JSON-compatible values."
+                f"Invalid integration settings schema: {error}"
             ) from error
 
-        # Copy caller-owned data so later mutations cannot alter the manifest.
         return IntegrationManifest(
             package_id=self.package_id,
             name=self.name.strip(),
@@ -123,7 +137,9 @@ class SessionContext:
             or isinstance(self.start_time, bool)
             or self.start_time < 0
         ):
-            raise ValueError("Session start time must be a non-negative integer or None.")
+            raise ValueError(
+                "Session start time must be a non-negative integer or None."
+            )
 
         if self.launch_target is not None and not isinstance(self.launch_target, str):
             raise ValueError("Session launch target must be a string or None.")
@@ -171,6 +187,7 @@ class IntegrationDiscovery:
 
     integrations: Mapping[str, Integration] = field(default_factory=dict)
     issues: tuple[IntegrationIssue, ...] = ()
+    manifests: Mapping[str, IntegrationManifest] = field(default_factory=dict)
 
     @property
     def available_ids(self) -> tuple[str, ...]:
@@ -187,19 +204,22 @@ def discover_integrations(
     the same ID is reported as a duplicate and is not loaded into the registry.
     """
     accepted: dict[str, Integration] = {}
+    accepted_manifests: dict[str, IntegrationManifest] = {}
     issues: list[IntegrationIssue] = []
 
     try:
         entry_points = importlib.metadata.entry_points(
             group=INTEGRATION_ENTRY_POINT_GROUP
         )
-    except Exception as error:
+    except Exception as error: # noqa: BLE001
         return IntegrationDiscovery(
             integrations=MappingProxyType({}),
-            issues=(IntegrationIssue(
-                entry_point=INTEGRATION_ENTRY_POINT_GROUP,
-                message=f"Could not enumerate integration entry points: {error}",
-            ),),
+            issues=(
+                IntegrationIssue(
+                    entry_point=INTEGRATION_ENTRY_POINT_GROUP,
+                    message=f"Could not enumerate integration entry points: {error}",
+                ),
+            ),
         )
 
     for entry_point in entry_points:
@@ -241,8 +261,9 @@ def discover_integrations(
                 )
 
             accepted[manifest.package_id] = integration
+            accepted_manifests[manifest.package_id] = manifest
 
-        except Exception as error:
+        except Exception as error: # noqa: BLE001
             issues.append(
                 IntegrationIssue(
                     entry_point=entry_name,
@@ -253,6 +274,7 @@ def discover_integrations(
     return IntegrationDiscovery(
         integrations=MappingProxyType(accepted),
         issues=tuple(issues),
+        manifests=MappingProxyType(accepted_manifests),
     )
 
 
@@ -340,14 +362,12 @@ class IntegrationRuntimeManager:
                     "stop",
                 ):
                     if not callable(getattr(runtime, method_name, None)):
-                        raise TypeError(
-                            f"Runtime does not implement {method_name}()."
-                        )
+                        raise TypeError(f"Runtime does not implement {method_name}().")
 
                 runtime.start()
                 self._runtimes[integration_id] = runtime
 
-            except Exception as error:
+            except Exception as error: # noqa: BLE001
                 self._failed.add(integration_id)
                 self._record_issue(integration_id, "start", error)
                 if runtime is not None:
@@ -370,7 +390,7 @@ class IntegrationRuntimeManager:
         for integration_id, runtime in tuple(self._runtimes.items()):
             try:
                 runtime.on_session_started(session)
-            except Exception as error:
+            except Exception as error: # noqa: BLE001
                 self._disable_runtime(
                     integration_id,
                     runtime,
@@ -387,7 +407,7 @@ class IntegrationRuntimeManager:
         for integration_id, runtime in tuple(self._runtimes.items()):
             try:
                 runtime.on_session_ended(session)
-            except Exception as error:
+            except Exception as error: # noqa: BLE001
                 self._disable_runtime(
                     integration_id,
                     runtime,
@@ -406,7 +426,7 @@ class IntegrationRuntimeManager:
             self._runtimes.pop(integration_id, None)
             try:
                 runtime.stop()
-            except Exception as error:
+            except Exception as error: # noqa: BLE001
                 self._record_issue(integration_id, "stop", error)
 
         self._sessions.clear()
@@ -430,7 +450,7 @@ class IntegrationRuntimeManager:
     ) -> None:
         try:
             runtime.stop()
-        except Exception as error:
+        except Exception as error: # noqa: BLE001
             self._record_issue(integration_id, "cleanup", error)
 
     def _record_issue(

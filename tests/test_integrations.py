@@ -8,8 +8,10 @@ import pytest
 from roseblox.backend import integrations as module
 from roseblox.backend.integrations import (
     INTEGRATION_API_VERSION,
+    IntegrationDiscovery,
     IntegrationManifest,
     IntegrationManifestError,
+    IntegrationRuntimeManager,
     SessionContext,
     discover_integrations,
 )
@@ -27,7 +29,7 @@ class FakeIntegration:
             api_version=INTEGRATION_API_VERSION,
             description="Test package",
             capabilities=("notifications",),
-            settings_schema={"type": "object"},
+            settings_schema={"version": 1, "fields": []},
         )
 
     def create_runtime(self, host):
@@ -50,12 +52,13 @@ def test_manifest_validates_and_normalizes():
         version="1.0.0",
         api_version=1,
         capabilities=["notifications"],
-        settings_schema={"type": "object"},
+        settings_schema={"version": 1, "fields": []},
     ).validate()
 
     assert manifest.name == "Example"
     assert manifest.capabilities == ("notifications",)
-    assert manifest.settings_schema["type"] == "object"
+    assert manifest.settings_schema["version"] == 1
+    assert manifest.settings_schema["fields"] == []
 
 
 @pytest.mark.parametrize(
@@ -85,17 +88,19 @@ def test_manifest_rejects_invalid_values(kwargs):
 
 
 def test_manifest_schema_is_copied():
-    original = {"type": "object"}
+    original = {"version": 1, "fields": []}
+
     manifest = IntegrationManifest(
         package_id="example",
         name="Example",
-        version="1.0",
+        version="1.0.0",
         api_version=1,
         settings_schema=original,
     ).validate()
 
-    original["type"] = "changed"
-    assert manifest.settings_schema["type"] == "object"
+    original["version"] = 999
+
+    assert manifest.settings_schema["version"] == 1
 
 
 def test_session_context_is_immutable():
@@ -266,12 +271,6 @@ def test_discovery_does_not_mutate_returned_registry(monkeypatch):
         result.integrations["other"] = FakeIntegration()
 
 
-from roseblox.backend.integrations import (
-    IntegrationDiscovery,
-    IntegrationRuntimeManager,
-)
-
-
 class FakeRuntime:
     def __init__(self, *, fail_at=None, events=None):
         self.fail_at = fail_at
@@ -319,10 +318,7 @@ def make_context(session_id):
 
 
 def make_manager(*integrations, enabled=None):
-    registry = {
-        integration.package_id: integration
-        for integration in integrations
-    }
+    registry = {integration.package_id: integration for integration in integrations}
     discovery = IntegrationDiscovery(integrations=registry)
     enabled_ids = enabled if enabled is not None else tuple(registry)
     return IntegrationRuntimeManager(discovery, object(), enabled_ids)

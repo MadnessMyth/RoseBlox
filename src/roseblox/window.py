@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 import gi
+
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, GLib, Gtk
@@ -16,13 +17,18 @@ from .backend.integrations import (
     SessionContext,
     discover_integrations,
 )
-from .backend.library import BundleValidationError, InstallationRecord, LibraryStore, validate_bundle
-from .backend.process_tracking import ProcessSessionTracker, ProcessTrackingUpdate
+from .backend.library import (
+    BundleValidationError,
+    InstallationRecord,
+    LibraryStore,
+    validate_bundle,
+)
 from .backend.preferences import (
-    PreferredInstallations,
     PreferencesStore,
+    PreferredInstallations,
     resolve_preferred_installation,
 )
+from .backend.process_tracking import ProcessSessionTracker, ProcessTrackingUpdate
 from .backend.rosemary import RosemaryStatus, detect_rosemary, save_rosemary_executable
 from .backend.rosemary_install import (
     INSTALL_METHOD_AUR,
@@ -79,18 +85,28 @@ class RosebloxWindow(Adw.ApplicationWindow):
         self.update_checker_status = None
         self.update_check_rows = []
         self.setup_state = SetupState()
-        self.url_handler_status = URLHandlerStatus(False, False, "URL-handler status has not been checked.")
+        self.url_handler_status = URLHandlerStatus(
+            False, False, "URL-handler status has not been checked."
+        )
         self.setup_error = None
-        self.installer = InstallerService(self.library, version_settings=self.version_settings)
+        self.installer = InstallerService(
+            self.library, version_settings=self.version_settings
+        )
         self.system = detect_system()
         self.rosemary_install_method = install_method(self.system)
         self.rosemary_status = detect_rosemary()
-        self.rosemary_appimage = None if self.rosemary_status.available else _found_appimage()
+        self.rosemary_appimage = (
+            None if self.rosemary_status.available else _found_appimage()
+        )
         self.process_sessions = {}
         self._process_tracking_states: dict[str, ProcessTrackingUpdate] = {}
         self._process_tracking_listeners = []
-        self._process_tracker = ProcessSessionTracker(self._queue_process_tracking_update)
-        self._integration_session_contexts: dict[str, tuple[object, SessionContext]] = {}
+        self._process_tracker = ProcessSessionTracker(
+            self._queue_process_tracking_update
+        )
+        self._integration_session_contexts: dict[
+            str, tuple[object, SessionContext]
+        ] = {}
         self.integration_discovery = None
         self.integration_runtime_manager = None
         self._held_for_sessions = False
@@ -127,7 +143,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar()
         header.add_css_class("main-header")
-        self._window_title = Adw.WindowTitle(title="Roseblox", subtitle="Roblox through Rosemary")
+        self._window_title = Adw.WindowTitle(
+            title="Roseblox", subtitle="Roblox through Rosemary"
+        )
         header.set_title_widget(self._window_title)
         self._header = header
         root.append(header)
@@ -176,6 +194,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
                 self.networking_page = _scrolled_content(page)
 
         from .pages.notification_center import NotificationCenter
+
         self.notification_center = NotificationCenter(self)
         self._header.pack_end(self.notification_center)
         for page in self.pages.values():
@@ -183,6 +202,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
                 page.add_operation_listener(self.notification_center.operation_changed)
 
         from .pages.onboarding import OnboardingPage
+
         self.onboarding_page = OnboardingPage(self, self.setup_store, self.url_handlers)
         setup_scroller = Gtk.ScrolledWindow()
         setup_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -202,10 +222,20 @@ class RosebloxWindow(Adw.ApplicationWindow):
             pass
         else:
             self._initial_page_chosen = True
-            self._stack.set_visible_child_name("home" if self.setup_state.onboarding_completed else "setup")
+            self._stack.set_visible_child_name(
+                "home" if self.setup_state.onboarding_completed else "setup"
+            )
         self._start_integrations()
+
+        integrations_page = _scrolled_content(self.pages["integrations"])
+        if hasattr(integrations_page, "_refresh"):
+            integrations_page._refresh()
+
         self._visible_page_changed(self._stack)
-        self.refresh_pages(reload_library=True, reload_recovery=True, reload_preferences=True)
+
+        self.refresh_pages(
+            reload_library=True, reload_recovery=True, reload_preferences=True
+        )
 
     @property
     def process_tracking_states(self) -> Mapping[str, ProcessTrackingUpdate]:
@@ -294,7 +324,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
                     manager.session_ended(context.session_id)
 
         current = self._process_tracking_states.get(installation_id)
-        if current is not None and (session is None or current.session_token == id(session)):
+        if current is not None and (
+            session is None or current.session_token == id(session)
+        ):
             del self._process_tracking_states[installation_id]
         if self._held_for_sessions and not self.process_sessions:
             self._process_tracker.stop()
@@ -323,7 +355,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
         for listener in tuple(self._process_tracking_listeners):
             try:
                 listener(update)
-            except Exception:
+            except Exception:  # noqa: BLE001, S112
                 # A faulty observer must not interfere with other integrations.
                 continue
         return GLib.SOURCE_REMOVE
@@ -351,12 +383,16 @@ class RosebloxWindow(Adw.ApplicationWindow):
         """Restore the existing window and refresh UI state after it was hidden."""
         if self._window_closed:
             self._window_closed = False
-            self.refresh_pages(reload_library=True, reload_recovery=True, reload_preferences=True)
+            self.refresh_pages(
+                reload_library=True, reload_recovery=True, reload_preferences=True
+            )
 
     def _visible_page_changed(self, stack, _pspec=None) -> None:
         in_setup = stack.get_visible_child_name() == "setup"
         self._sidebar.set_visible(not in_setup)
-        self._window_title.set_subtitle("First-time setup" if in_setup else "Roblox through Rosemary")
+        self._window_title.set_subtitle(
+            "First-time setup" if in_setup else "Roblox through Rosemary"
+        )
 
     def refresh_pages(
         self,
@@ -399,7 +435,13 @@ class RosebloxWindow(Adw.ApplicationWindow):
             self._apply_shared_state()
         threading.Thread(
             target=self._load_shared_state_worker,
-            args=(load_library, load_recovery, load_preferences, generation, load_setup),
+            args=(
+                load_library,
+                load_recovery,
+                load_preferences,
+                generation,
+                load_setup,
+            ),
             daemon=True,
         ).start()
 
@@ -433,22 +475,25 @@ class RosebloxWindow(Adw.ApplicationWindow):
                         validation[record.id] = "Valid"
                     except (BundleValidationError, OSError):
                         validation[record.id] = "Missing or invalid"
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 records = []
                 validation = {}
                 library_error = (
-                    f"{error} The library is read-only until the file is repaired; its contents were not changed."
+                    f"{error} The library is read-only until the file is repaired; "
+                    "its contents were not changed."
                 )
         if load_recovery:
             try:
                 recovery_jobs = self.installer.recoverable_downloads()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 recovery_jobs = []
                 recovery_error = str(error)
         if load_preferences:
             preferences = self.preferences_store.load()
             snapshot_records = records if records is not None else self.library_records
-            snapshot_validation = validation if validation is not None else self.library_validation
+            snapshot_validation = (
+                validation if validation is not None else self.library_validation
+            )
             resolved_preferred_ids = {
                 app_type: resolve_preferred_installation(
                     app_type, preferences, snapshot_records, snapshot_validation
@@ -460,7 +505,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
             try:
                 setup_state = self.setup_store.load()
                 handler_status = self.url_handlers.check()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 setup_error = str(error)[:500]
             update_status = self.update_checker.status()
         GLib.idle_add(
@@ -508,7 +553,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
             self._refresh_pending_library |= load_library
             self._refresh_pending_recovery |= load_recovery
             self._refresh_pending_preferences |= load_preferences
-            self._refresh_pending_setup = getattr(self, "_refresh_pending_setup", False) or load_setup
+            self._refresh_pending_setup = (
+                getattr(self, "_refresh_pending_setup", False) or load_setup
+            )
             self._refresh_in_progress = False
             self._start_pending_refresh()
             return GLib.SOURCE_REMOVE
@@ -523,7 +570,10 @@ class RosebloxWindow(Adw.ApplicationWindow):
             self.download_recovery_error = recovery_error
         if load_preferences:
             self.preferred_installations = preferences or PreferredInstallations()
-            self.resolved_preferred_ids = resolved_preferred_ids or {"player": None, "studio": None}
+            self.resolved_preferred_ids = resolved_preferred_ids or {
+                "player": None,
+                "studio": None,
+            }
             self.preference_errors = preference_errors or {}
         if load_setup:
             if setup_state is not None:
@@ -533,8 +583,12 @@ class RosebloxWindow(Adw.ApplicationWindow):
             if update_status is not None:
                 self.apply_update_checker_status(update_status, reload=False)
             self.onboarding_page.apply_snapshot(
-                self.rosemary_status, self.setup_state, setup_error, handler_status,
-                self.library_records, self.library_validation,
+                self.rosemary_status,
+                self.setup_state,
+                setup_error,
+                handler_status,
+                self.library_records,
+                self.library_validation,
             )
             if self.settings_page is not None:
                 self.settings_page.apply_setup_snapshot(
@@ -543,7 +597,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
             if not getattr(self, "_initial_page_chosen", False):
                 self._initial_page_chosen = True
                 self._stack.set_visible_child_name(
-                    "home" if self.setup_state and self.setup_state.onboarding_completed else "setup"
+                    "home"
+                    if self.setup_state and self.setup_state.onboarding_completed
+                    else "setup"
                 )
         self._refresh_in_progress = False
         self._apply_shared_state()
@@ -630,14 +686,19 @@ class RosebloxWindow(Adw.ApplicationWindow):
             path = file.get_path()
             if not path:
                 raise ValueError("Choose a local Rosemary executable file.")
-        except Exception as error:
-            if "dismiss" not in str(error).lower() and "cancel" not in str(error).lower():
+        except (GLib.Error, ValueError, OSError) as error:
+            if (
+                "dismiss" not in str(error).lower()
+                and "cancel" not in str(error).lower()
+            ):
                 self._show_window_error("Could not choose Rosemary", str(error))
             return
         self.save_rosemary_choice(path)
 
     def save_rosemary_choice(self, path: str | None) -> None:
-        threading.Thread(target=self._save_rosemary_worker, args=(path,), daemon=True).start()
+        threading.Thread(
+            target=self._save_rosemary_worker, args=(path,), daemon=True
+        ).start()
 
     def use_rosemary_appimage(self) -> None:
         if self.rosemary_appimage:
@@ -650,7 +711,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
             save_rosemary_executable(path)
             status = detect_rosemary()
             error = None
-        except Exception as failure:
+        except Exception as failure:  # noqa: BLE001
             status = None
             error = str(failure)
         GLib.idle_add(self._rosemary_saved, status, error)
@@ -662,7 +723,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
             self._apply_rosemary_status(status)
         return GLib.SOURCE_REMOVE
 
-    def _apply_rosemary_status(self, status: RosemaryStatus, appimage: str | None = None) -> None:
+    def _apply_rosemary_status(
+        self, status: RosemaryStatus, appimage: str | None = None
+    ) -> None:
         self.rosemary_status = status
         self.rosemary_appimage = None if status.available else appimage
         for page in self.pages.values():
@@ -678,11 +741,19 @@ class RosebloxWindow(Adw.ApplicationWindow):
                 getattr(self, "url_handler_status", None),
             )
         self.onboarding_page.apply_snapshot(
-            status, getattr(self, "setup_state", None), None,
-            getattr(self, "url_handler_status", None), self.library_records, self.library_validation,
+            status,
+            getattr(self, "setup_state", None),
+            None,
+            getattr(self, "url_handler_status", None),
+            self.library_records,
+            self.library_validation,
         )
         if status.available and self.rosemary_install.waiting:
-            self._finish_rosemary_install(RosemaryInstallState(False, f"Rosemary is ready at {status.executable}."))
+            self._finish_rosemary_install(
+                RosemaryInstallState(
+                    False, f"Rosemary is ready at {status.executable}."
+                )
+            )
 
     def recheck_rosemary(self) -> None:
         threading.Thread(target=self._recheck_rosemary_worker, daemon=True).start()
@@ -692,12 +763,25 @@ class RosebloxWindow(Adw.ApplicationWindow):
         appimage = None if status.available else _found_appimage()
         GLib.idle_add(self._rosemary_rechecked, status, appimage)
 
-    def _rosemary_rechecked(self, status: RosemaryStatus, appimage: str | None = None) -> bool:
-        if status != self.rosemary_status or appimage != self.rosemary_appimage or self.rosemary_install.waiting:
+    def _rosemary_rechecked(
+        self, status: RosemaryStatus, appimage: str | None = None
+    ) -> bool:
+        if (
+            status != self.rosemary_status
+            or appimage != self.rosemary_appimage
+            or self.rosemary_install.waiting
+        ):
             self._apply_rosemary_status(status, appimage)
-        if appimage and self.rosemary_install.waiting and self._rosemary_install_process is None:
+        if (
+            appimage
+            and self.rosemary_install.waiting
+            and self._rosemary_install_process is None
+        ):
             self._finish_rosemary_install(
-                RosemaryInstallState(False, f"Found {GLib.path_get_basename(appimage)}. Click Use This File.")
+                RosemaryInstallState(
+                    False,
+                    f"Found {GLib.path_get_basename(appimage)}. Click Use This File.",
+                )
             )
         return GLib.SOURCE_REMOVE
 
@@ -712,9 +796,13 @@ class RosebloxWindow(Adw.ApplicationWindow):
             plan = plan_rosemary_install()
             self._rosemary_install_process = start_rosemary_install(plan)
         except RosemaryInstallError as error:
-            self._set_rosemary_install_state(RosemaryInstallState(False, str(error), error=True))
+            self._set_rosemary_install_state(
+                RosemaryInstallState(False, str(error), error=True)
+            )
             return
-        self._rosemary_install_deadline = time.monotonic() + _ROSEMARY_INSTALL_WAIT_SECONDS
+        self._rosemary_install_deadline = (
+            time.monotonic() + _ROSEMARY_INSTALL_WAIT_SECONDS
+        )
         self._set_rosemary_install_state(
             RosemaryInstallState(
                 True,
@@ -725,9 +813,13 @@ class RosebloxWindow(Adw.ApplicationWindow):
         GLib.timeout_add_seconds(2, self._poll_rosemary_install)
 
     def _open_rosemary_releases(self) -> None:
-        Gtk.UriLauncher.new(ROSEMARY_RELEASES_URL).launch(self, None, self._rosemary_releases_opened, None)
+        Gtk.UriLauncher.new(ROSEMARY_RELEASES_URL).launch(
+            self, None, self._rosemary_releases_opened, None
+        )
         self._rosemary_install_process = None
-        self._rosemary_install_deadline = time.monotonic() + _ROSEMARY_DOWNLOAD_WAIT_SECONDS
+        self._rosemary_install_deadline = (
+            time.monotonic() + _ROSEMARY_DOWNLOAD_WAIT_SECONDS
+        )
         self._set_rosemary_install_state(
             RosemaryInstallState(
                 True,
@@ -752,7 +844,10 @@ class RosebloxWindow(Adw.ApplicationWindow):
     def stop_waiting_for_rosemary(self) -> None:
         if self.rosemary_install.waiting:
             self._finish_rosemary_install(
-                RosemaryInstallState(False, "Stopped waiting. Use Check Again after the installation finishes.")
+                RosemaryInstallState(
+                    False,
+                    "Stopped waiting. Use Check Again after the installation finishes.",
+                )
             )
 
     def _poll_rosemary_install(self) -> bool:
@@ -801,7 +896,11 @@ class RosebloxWindow(Adw.ApplicationWindow):
                 sessions = getattr(_scrolled_content(page), "_sessions", None)
             for installation_id, session in dict(sessions or {}).items():
                 record = records.get(installation_id)
-                if record is not None and record.app_type == app_type and session.process.poll() is None:
+                if (
+                    record is not None
+                    and record.app_type == app_type
+                    and session.process.poll() is None
+                ):
                     return record, session
         return None
 
@@ -812,7 +911,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
             return
         if preference.applies(from_link):
             GLib.timeout_add(
-                int(CLOSE_AFTER_LAUNCH_DELAY_SECONDS * 1000), self._close_after_launch, session
+                int(CLOSE_AFTER_LAUNCH_DELAY_SECONDS * 1000),
+                self._close_after_launch,
+                session,
             )
 
     def _close_after_launch(self, session) -> bool:
@@ -837,7 +938,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
             return str(error)[:300]
         return None
 
-    def apply_update_checker_status(self, status, message=None, *, source=None, reload=True) -> None:
+    def apply_update_checker_status(
+        self, status, message=None, *, source=None, reload=True
+    ) -> None:
         self.update_checker_status = status
         for row in self.update_check_rows:
             row.apply_status(status, message if row is source else None)
@@ -869,6 +972,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
 
     def handle_roblox_url(self, uri: str) -> bool:
         from .backend.url_handlers import parse_roblox_url
+
         if self.library_loading:
             self._pending_roblox_url = uri
             return GLib.SOURCE_REMOVE
@@ -880,17 +984,28 @@ class RosebloxWindow(Adw.ApplicationWindow):
         app_type = parsed.app_type
         self.navigate_to(app_type)
         controller = self.pages.get(app_type)
-        records = [record for record in self.library_records if record.app_type == app_type]
+        records = [
+            record for record in self.library_records if record.app_type == app_type
+        ]
         preferred = self.resolved_preferred_ids.get(app_type)
         record = next(
             (
-                item for item in records
-                if item.id == preferred and self.library_validation.get(item.id) == "Valid"
+                item
+                for item in records
+                if item.id == preferred
+                and self.library_validation.get(item.id) == "Valid"
             ),
             None,
         )
         if record is None:
-            record = next((item for item in records if self.library_validation.get(item.id) == "Valid"), None)
+            record = next(
+                (
+                    item
+                    for item in records
+                    if self.library_validation.get(item.id) == "Valid"
+                ),
+                None,
+            )
         if record is None:
             self._show_window_error(
                 "Roblox installation required",

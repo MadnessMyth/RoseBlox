@@ -8,12 +8,17 @@ import gi
 
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Adw, Gtk  # noqa: E402
 
-from ..backend.integration_reconciliation import reconcile_integrations  # noqa: E402
-from ..backend.setup import (  # noqa: E402
-    Integrations,
+from gi.repository import Adw, Gtk
+
+from ..backend.integration_reconciliation import reconcile_integrations
+from ..backend.integration_settings import (
+    IntegrationSettingsError,
+    validate_integration_config,
+)
+from ..backend.setup import (
     IntegrationEntry,
+    Integrations,
     SetupSettingsError,
     SetupStore,
 )
@@ -62,7 +67,8 @@ class IntegrationsPage(Gtk.Box):
         self.append(
             self._section(
                 "Newly discovered",
-                "Installed packages not yet added to your configuration. Adding one does not enable it.",
+                "Installed packages not yet added to your configuration. "
+                "Adding one does not enable it.",
                 self.discovered_list,
             )
         )
@@ -88,7 +94,9 @@ class IntegrationsPage(Gtk.Box):
         return listbox
 
     @staticmethod
-    def _section(title: str, subtitle: str, content: Gtk.Widget) -> Adw.PreferencesGroup:
+    def _section(
+        title: str, subtitle: str, content: Gtk.Widget
+    ) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup()
         group.set_title(title)
         group.set_description(subtitle)
@@ -139,7 +147,9 @@ class IntegrationsPage(Gtk.Box):
                 self._empty_row("No packages to display", "Discovery is not available.")
             )
             self.issues_list.append(
-                self._empty_row("No discovery information", "Discovery has not run yet.")
+                self._empty_row(
+                    "No discovery information", "Discovery has not run yet."
+                )
             )
             self.summary_label.set_label("Integration discovery unavailable")
             return
@@ -148,19 +158,27 @@ class IntegrationsPage(Gtk.Box):
         failed_ids = set(manager.failed_ids) if manager is not None else set()
 
         configured = [
-            item for item in reconciliation.entries
-            if item.configured_entry is not None
+            item for item in reconciliation.entries if item.configured_entry is not None
         ]
         newly_discovered = reconciliation.new
 
         for item in configured:
             entry = item.configured_entry
             assert entry is not None
+            manifest = (
+                discovery.manifests.get(item.package_id)
+                if item.package_id is not None
+                else None
+            )
+
             self.entries_list.append(
                 self._build_configured_row(
                     entry,
                     item.status,
-                    item.package_id in failed_ids if item.package_id is not None else False,
+                    item.package_id in failed_ids
+                    if item.package_id is not None
+                    else False,
+                    manifest,
                 )
             )
 
@@ -168,20 +186,16 @@ class IntegrationsPage(Gtk.Box):
             self.entries_list.append(
                 self._empty_row(
                     "No integrations configured yet",
-                    "Add an installed integration below, or create an unbound placeholder.",
+                    "Add an installed integration below, or create "
+                    "an unbound placeholder.",
                 )
             )
 
         for item in newly_discovered:
-            assert item.integration is not None
+            manifest = discovery.manifests.get(item.package_id)
 
-            try:
-                manifest = item.integration.describe().validate()
-                display_name = manifest.name
-                description = manifest.description
-            except Exception:
-                display_name = item.package_id or "Unknown integration"
-                description = "Integration metadata could not be loaded."
+            display_name = manifest.name if manifest is not None else item.package_id
+            description = manifest.description if manifest is not None else ""
 
             self.discovered_list.append(
                 self._build_discovered_row(
@@ -195,7 +209,8 @@ class IntegrationsPage(Gtk.Box):
             self.discovered_list.append(
                 self._empty_row(
                     "No new integrations found",
-                    "All discovered packages are already represented in your configuration.",
+                    "All discovered packages are already represented "
+                    "in your configuration.",
                 )
             )
 
@@ -205,17 +220,22 @@ class IntegrationsPage(Gtk.Box):
 
         if not reconciliation.discovery_issues:
             self.issues_list.append(
-                self._empty_row("No discovery issues", "All discovered packages passed validation.")
+                self._empty_row(
+                    "No discovery issues", "All discovered packages passed validation."
+                )
             )
 
         configured_count = len(configured)
         enabled_count = sum(
-            1 for item in configured
+            1
+            for item in configured
             if item.configured_entry is not None and item.configured_entry.enabled
         )
-        failed_count = sum(1 for item in configured if (
-            item.package_id is not None and item.package_id in failed_ids
-        ))
+        failed_count = sum(
+            1
+            for item in configured
+            if (item.package_id is not None and item.package_id in failed_ids)
+        )
 
         self.summary_label.set_label(
             f"{configured_count} configured · {enabled_count} enabled · "
@@ -228,6 +248,7 @@ class IntegrationsPage(Gtk.Box):
         entry: IntegrationEntry,
         status: str,
         failed: bool,
+        manifest=None,
     ) -> Adw.ActionRow:
         row = Adw.ActionRow()
         row.set_title(entry.name)
@@ -252,9 +273,17 @@ class IntegrationsPage(Gtk.Box):
 
         switch = Gtk.Switch()
         switch.set_active(entry.enabled)
+        switch.set_state(entry.enabled)
         switch.set_valign(Gtk.Align.CENTER)
         switch.connect("state-set", self._on_toggle, entry.name)
         row.add_suffix(switch)
+
+        if status == "available" and manifest is not None:
+            configure = Gtk.Button(label="Configure")
+            configure.set_valign(Gtk.Align.CENTER)
+            configure.set_tooltip_text("Configure this integration")
+            configure.connect("clicked", self._on_configure, entry.resolved_package_id)
+            row.add_suffix(configure)
 
         remove = Gtk.Button.new_from_icon_name("user-trash-symbolic")
         remove.set_valign(Gtk.Align.CENTER)
@@ -286,6 +315,230 @@ class IntegrationsPage(Gtk.Box):
         row.add_suffix(add)
         return row
 
+    def _on_configure(self, _button: Gtk.Button, package_id: str) -> None:
+        discovery = getattr(self.window, "integration_discovery", None)
+        if discovery is None:
+            return
+
+        manifest = discovery.manifests.get(package_id)
+        if manifest is None:
+            return
+
+        integrations = self._current()
+        entry = next(
+            (
+                item
+                for item in integrations.entries
+                if item.resolved_package_id == package_id
+            ),
+            None,
+        )
+        if entry is None:
+            return
+
+        schema = manifest.settings_schema
+        fields = schema["fields"]
+
+        dialog = Gtk.Window()
+        dialog.set_title(f"{manifest.name} settings")
+        dialog.set_transient_for(self.window)
+        dialog.set_modal(True)
+        dialog.set_default_size(520, 480)
+
+        content = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+        )
+        content.set_margin_top(18)
+        content.set_margin_bottom(18)
+        content.set_margin_start(18)
+        content.set_margin_end(18)
+        dialog.set_child(content)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(
+            Gtk.PolicyType.NEVER,
+            Gtk.PolicyType.AUTOMATIC,
+        )
+        scrolled.set_vexpand(True)
+        content.append(scrolled)
+
+        fields_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=14,
+        )
+        scrolled.set_child(fields_box)
+
+        controls = {}
+
+        for field in fields:
+            key = field["key"]
+            field_type = field["type"]
+            value = entry.config.get(key, field["default"])
+
+            row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                spacing=12,
+            )
+            row.set_hexpand(True)
+
+            label = Gtk.Label(
+                label=field["label"],
+                xalign=0,
+                hexpand=True,
+            )
+            label.set_wrap(True)
+            row.append(label)
+
+            if field_type == "boolean":
+                control = Gtk.Switch()
+                control.set_active(value)
+                control.set_state(value)
+                control.set_valign(Gtk.Align.CENTER)
+
+            elif field_type == "choice":
+                choices = field["choices"]
+                model = Gtk.StringList.new([choice["label"] for choice in choices])
+                control = Gtk.DropDown.new(model, None)
+                selected = next(
+                    (
+                        index
+                        for index, choice in enumerate(choices)
+                        if choice["value"] == value
+                    ),
+                    0,
+                )
+                control.set_selected(selected)
+                control.set_size_request(150, -1)
+
+            else:
+                control = Gtk.Entry()
+                control.set_text(str(value))
+                control.set_width_chars(20)
+                control.set_max_width_chars(32)
+                control.set_hexpand(True)
+
+            row.append(control)
+            fields_box.append(row)
+
+            description = field.get("description", "")
+            if description:
+                help_label = Gtk.Label(
+                    label=description,
+                    xalign=0,
+                    wrap=True,
+                )
+                help_label.add_css_class("dim-label")
+                fields_box.append(help_label)
+
+            controls[key] = (field, control)
+
+        if not fields:
+            fields_box.append(
+                Gtk.Label(
+                    label="This integration has no configurable settings.",
+                    wrap=True,
+                )
+            )
+
+        error_label = Gtk.Label(xalign=0, wrap=True)
+        error_label.add_css_class("error")
+        content.append(error_label)
+
+        buttons = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            halign=Gtk.Align.END,
+        )
+        content.append(buttons)
+
+        cancel_button = Gtk.Button(label="Cancel")
+        cancel_button.connect("clicked", lambda _button: dialog.close())
+        buttons.append(cancel_button)
+
+        save_button = Gtk.Button(label="Save")
+        save_button.add_css_class("suggested-action")
+        save_button.set_sensitive(bool(fields))
+        buttons.append(save_button)
+
+        def on_save(_button: Gtk.Button) -> None:
+            config = dict(entry.config)
+
+            try:
+                for key, (field, control) in controls.items():
+                    field_type = field["type"]
+
+                    if field_type == "boolean":
+                        value = control.get_active()
+
+                    elif field_type == "choice":
+                        selected = control.get_selected()
+                        choices = field["choices"]
+
+                        if selected >= len(choices):
+                            raise IntegrationSettingsError(
+                                f"Invalid selection for {field['label']}."
+                            )
+
+                        value = choices[selected]["value"]
+
+                    elif field_type == "integer":
+                        try:
+                            value = int(control.get_text())
+                        except ValueError as exc:
+                            raise IntegrationSettingsError(
+                                f"{field['label']} must be an integer."
+                            ) from exc
+
+                    else:
+                        value = control.get_text()
+
+                    config[key] = value
+
+                validated_config = validate_integration_config(
+                    schema,
+                    config,
+                )
+
+                current = self._current()
+                found = False
+                updated_entries = []
+
+                for current_entry in current.entries:
+                    if current_entry.resolved_package_id == package_id:
+                        updated_entries.append(
+                            replace(
+                                current_entry,
+                                config=validated_config,
+                            )
+                        )
+                        found = True
+                    else:
+                        updated_entries.append(current_entry)
+
+                if not found:
+                    raise SetupSettingsError(
+                        "This integration is no longer configured."
+                    )
+
+                self.setup_store.save_integrations(
+                    Integrations(entries=tuple(updated_entries))
+                )
+
+            except (
+                IntegrationSettingsError,
+                SetupSettingsError,
+                ValueError,
+            ) as exc:
+                error_label.set_label(str(exc))
+                return
+
+            dialog.close()
+            self._refresh()
+
+        save_button.connect("clicked", on_save)
+        dialog.present()
+
     # --- actions ------------------------------------------------------------
 
     def _on_add(self, _button: Gtk.Button) -> None:
@@ -310,7 +563,9 @@ class IntegrationsPage(Gtk.Box):
     ) -> None:
         integrations = self._current()
 
-        if any(entry.resolved_package_id == package_id for entry in integrations.entries):
+        if any(
+            entry.resolved_package_id == package_id for entry in integrations.entries
+        ):
             self._refresh()
             return
 
