@@ -1528,12 +1528,13 @@ class InstallationPage(Gtk.Box):
         if unregister_tracking is not None:
             unregister_tracking(installation_id, session)
         self._stopping_ids.discard(installation_id)
-        self._refresh_all(reload_library=False)
-        if not was_stopping and return_code != 0:
-            self._show_error(
-                "Roblox exited unexpectedly",
-                output or f"Rosemary exited with status {return_code}.",
-            )
+        if not getattr(self.window, "_window_closed", False):
+            self._refresh_all(reload_library=False)
+            if not was_stopping and return_code != 0:
+                self._show_error(
+                    "Roblox exited unexpectedly",
+                    output or f"Rosemary exited with status {return_code}.",
+                )
         return GLib.SOURCE_REMOVE
 
     def _stop_worker(self, installation_id: str, session: LaunchSession) -> None:
@@ -1551,7 +1552,8 @@ class InstallationPage(Gtk.Box):
             if unregister_tracking is not None:
                 unregister_tracking(installation_id, session)
         self._stopping_ids.discard(installation_id)
-        self._refresh_all(reload_library=False)
+        if not getattr(self.window, "_window_closed", False):
+            self._refresh_all(reload_library=False)
         return GLib.SOURCE_REMOVE
 
     def _stop_failed(self, installation_id: str, session: LaunchSession, message: str) -> bool:
@@ -1561,8 +1563,9 @@ class InstallationPage(Gtk.Box):
             unregister_tracking = getattr(self.window, "unregister_process_session", None)
             if unregister_tracking is not None:
                 unregister_tracking(installation_id, session)
-        self._refresh_all(reload_library=False)
-        self._show_error("Could not stop Roblox", message)
+        if not getattr(self.window, "_window_closed", False):
+            self._refresh_all(reload_library=False)
+            self._show_error("Could not stop Roblox", message)
         return GLib.SOURCE_REMOVE
 
     def _update_launch_button(self, installation_id: str) -> None:
