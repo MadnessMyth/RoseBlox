@@ -202,7 +202,7 @@ class RosebloxWindow(Adw.ApplicationWindow):
         """Stop tracking a session and discard its last published snapshot."""
         self.process_tracker.unregister(installation_id, session)
         current = self.process_tracking_states.get(installation_id)
-        if current is not None and (session is None or current.session is session):
+        if current is not None and (session is None or current.session_token == id(session)):
             del self.process_tracking_states[installation_id]
 
     def add_process_tracking_listener(self, listener) -> None:
@@ -218,7 +218,8 @@ class RosebloxWindow(Adw.ApplicationWindow):
         GLib.idle_add(self._apply_process_tracking_update, update)
 
     def _apply_process_tracking_update(self, update: ProcessTrackingUpdate) -> bool:
-        if self.process_sessions.get(update.installation_id) is not update.session:
+        current_session = self.process_sessions.get(update.installation_id)
+        if current_session is None or id(current_session) != update.session_token:
             return GLib.SOURCE_REMOVE
         self.process_tracking_states[update.installation_id] = update
         for listener in tuple(self._process_tracking_listeners):
