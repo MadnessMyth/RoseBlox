@@ -9,7 +9,6 @@ from typing import Callable
 from .rosemary import LaunchSession
 from .rosemary_processes import (
     DEFAULT_QUERY_TIMEOUT,
-    RosemaryProcessError,
     SessionProcessSnapshot,
     discover_session_processes,
 )
@@ -34,7 +33,6 @@ class ProcessTrackingUpdate:
 class _Worker:
     session: LaunchSession
     stop_event: threading.Event
-    thread: threading.Thread | None = None
 
 
 class ProcessSessionTracker:
@@ -149,7 +147,7 @@ class ProcessSessionTracker:
                         worker.session,
                         timeout=self._query_timeout,
                     )
-                except (RosemaryProcessError, OSError, ValueError, RuntimeError) as error:
+                except (OSError, ValueError, RuntimeError) as error:
                     update = ProcessTrackingUpdate(
                         installation_id=installation_id,
                         session_token=id(worker.session),
