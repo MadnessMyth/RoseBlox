@@ -1289,6 +1289,7 @@ class RealWindowTests(unittest.TestCase):
         self.assertTrue(window._window_closed)
         stop.assert_called_once_with()
 
+
 class EntryPointTests(unittest.TestCase):
     def test_activation_reopens_the_same_window_while_a_session_is_running(self):
         from roseblox.application import RosebloxApplication
