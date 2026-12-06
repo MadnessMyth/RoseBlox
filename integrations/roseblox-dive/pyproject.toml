@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roseblox-dive"
+version = "0.1.0"
+description = "Null-bind keyboard integration for Roseblox"
+requires-python = ">=3.10"
+dependencies = [
+    "evdev>=1.7.0",
+]
+
+[project.entry-points."roseblox.integrations"]
+roseblox-dive = "roseblox_dive.runtime:integration"
+
+[tool.setuptools.packages.find]
+where = ["src"]

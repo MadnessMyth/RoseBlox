@@ -381,7 +381,12 @@ def test_runtime_manager_isolates_session_callback_failure():
 
     assert manager.active_ids == ("healthy",)
     assert manager.failed_ids == frozenset({"broken"})
-    assert broken.events == ["start", ("session_started", "one"), "stop"]
+    assert broken.events == [
+        "start",
+        ("session_started", "one"),
+        ("session_ended", "one"),
+        "stop",
+    ]
     assert healthy.events == ["start", ("session_started", "one")]
     assert manager.active_sessions["one"] == session
 
@@ -487,6 +492,45 @@ def test_runtime_manager_stops_in_reverse_order():
     assert manager.active_ids == ()
 
 
+def test_runtime_manager_ends_sessions_before_shutdown():
+    runtime = FakeRuntime()
+    manager = make_manager(RuntimeIntegration("example", runtime))
+    manager.start_all()
+    manager.session_started(make_context("one"))
+    manager.session_started(make_context("two"))
+    runtime.events.clear()
+
+    manager.stop_all()
+
+    assert runtime.events == [
+        ("session_ended", "one"),
+        ("session_ended", "two"),
+        "stop",
+    ]
+    assert manager.active_ids == ()
+    assert manager.active_sessions == {}
+
+
+def test_runtime_manager_continues_cleanup_after_session_end_failure():
+    broken = FakeRuntime(fail_at="session_ended")
+    manager = make_manager(RuntimeIntegration("broken", broken))
+    manager.start_all()
+    manager.session_started(make_context("one"))
+    manager.session_started(make_context("two"))
+    broken.events.clear()
+
+    assert manager.disable("broken") is False
+
+    assert broken.events == [
+        ("session_ended", "one"),
+        ("session_ended", "two"),
+        "stop",
+    ]
+    assert manager.active_ids == ()
+    assert manager.failed_ids == frozenset({"broken"})
+    assert [issue.stage for issue in manager.issues].count("session_ended") == 2
+
+
 def test_runtime_manager_isolates_shutdown_failures():
     broken = FakeRuntime(fail_at="stop")
     healthy = FakeRuntime()
@@ -522,3 +566,95 @@ def test_runtime_manager_does_not_start_after_shutdown():
 
     assert runtime.events == []
     assert manager.active_ids == ()
+
+
+
+def test_runtime_manager_enables_and_synchronizes_existing_sessions():
+    runtime = FakeRuntime()
+    manager = make_manager(
+        RuntimeIntegration("example", runtime),
+        enabled=(),
+    )
+    manager.start_all()
+    first = make_context("one")
+    second = make_context("two")
+    manager.session_started(first)
+    manager.session_started(second)
+
+    assert manager.enable("example") is True
+    assert manager.active_ids == ("example",)
+    assert runtime.events == [
+        "start",
+        ("session_started", "one"),
+        ("session_started", "two"),
+    ]
+
+
+def test_runtime_manager_disables_after_ending_all_active_sessions():
+    events = []
+    first = FakeRuntime(events=events)
+    manager = make_manager(RuntimeIntegration("first", first))
+    manager.start_all()
+    manager.session_started(make_context("one"))
+    manager.session_started(make_context("two"))
+    events.clear()
+
+    assert manager.disable("first") is True
+    assert events == [
+        ("session_ended", "one"),
+        ("session_ended", "two"),
+        "stop",
+    ]
+    assert manager.active_ids == ()
+    assert manager.failed_ids == frozenset()
+
+
+def test_runtime_manager_reenable_creates_a_fresh_runtime():
+    class RecreatingIntegration(FakeIntegration):
+        def __init__(self):
+            super().__init__("example")
+            self.created = []
+
+        def create_runtime(self, host):
+            runtime = FakeRuntime()
+            self.created.append(runtime)
+            return runtime
+
+    integration = RecreatingIntegration()
+    manager = make_manager(integration, enabled=())
+    manager.start_all()
+
+    assert manager.enable("example") is True
+    first_runtime = integration.created[0]
+    assert manager.disable("example") is True
+    assert manager.enable("example") is True
+
+    second_runtime = integration.created[1]
+    assert second_runtime is not first_runtime
+    assert first_runtime.events == ["start", "stop"]
+    assert second_runtime.events == ["start"]
+    assert manager.active_ids == ("example",)
+
+
+def test_runtime_manager_isolates_failure_during_live_enable():
+    broken = FakeRuntime(fail_at="session_started")
+    healthy = FakeRuntime()
+    manager = make_manager(
+        RuntimeIntegration("broken", broken),
+        RuntimeIntegration("healthy", healthy),
+        enabled=("healthy",),
+    )
+    manager.start_all()
+    session = make_context("one")
+    manager.session_started(session)
+
+    assert manager.enable("broken") is False
+    assert manager.active_ids == ("healthy",)
+    assert manager.failed_ids == frozenset({"broken"})
+    assert broken.events == [
+        "start",
+        ("session_started", "one"),
+        ("session_ended", "one"),
+        "stop",
+    ]
+    assert healthy.events == ["start", ("session_started", "one")]

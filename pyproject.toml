@@ -17,3 +17,6 @@ roseblox = ["resources/*.css", "resources/*.svg"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+target-version = "py311"

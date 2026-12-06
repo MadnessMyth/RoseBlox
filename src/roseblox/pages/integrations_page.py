@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import select
+import threading
+import time
 from dataclasses import replace
 
 import gi
@@ -9,7 +12,8 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gtk
+from evdev import InputDevice, ecodes
+from gi.repository import Adw, GLib, Gtk
 
 from ..backend.integration_reconciliation import reconcile_integrations
 from ..backend.integration_settings import (
@@ -118,6 +122,186 @@ class IntegrationsPage(Gtk.Box):
         row.set_subtitle(subtitle)
         row.set_activatable(False)
         return row
+
+    @staticmethod
+    def _dive_keyboard_choices(
+        selected_path: str,
+    ) -> tuple[list[tuple[str, str]], str]:
+        """Discover physical keyboards for Dive's device selector."""
+        choices = [("Select a keyboard…", "")]
+
+        try:
+            from roseblox_dive.device_discovery import discover_keyboards
+
+            devices = discover_keyboards()
+        except Exception as exc:
+            return choices, f"Keyboard discovery failed: {exc}"
+
+        for device in devices:
+            name = device.name.strip() or "Unnamed keyboard"
+            label = f"{name} — {device.path}"
+            if device.phys:
+                label += f" ({device.phys})"
+            choices.append((label, device.path))
+
+        if selected_path and selected_path not in {
+            path for _label, path in choices
+        }:
+            choices.append(
+                (f"Configured device unavailable — {selected_path}", selected_path)
+            )
+
+        if not devices:
+            status = "No physical WASD-capable keyboards found."
+        else:
+            status = f"Found {len(devices)} physical keyboard(s)."
+
+        return choices, status
+
+    def _refresh_dive_keyboard_choices(
+        self,
+        _button: Gtk.Button,
+        dropdown: Gtk.DropDown,
+        paths: list[str],
+        status_label: Gtk.Label,
+    ) -> None:
+        """Refresh Dive's keyboard list while preserving its current selection."""
+        selected = dropdown.get_selected()
+        selected_path = paths[selected] if selected < len(paths) else ""
+
+        choices, status = self._dive_keyboard_choices(selected_path)
+        paths[:] = [path for _label, path in choices]
+
+        dropdown.set_model(
+            Gtk.StringList.new([label for label, _path in choices])
+        )
+        dropdown.set_selected(
+            next(
+                (
+                    index
+                    for index, path in enumerate(paths)
+                    if path == selected_path
+                ),
+                0,
+            )
+        )
+        status_label.set_label(status)
+
+    def _identify_dive_keyboard(
+        self,
+        button: Gtk.Button,
+        dropdown: Gtk.DropDown,
+        paths: list[str],
+        status_label: Gtk.Label,
+    ) -> None:
+        """Select the physical keyboard that produces the next key press."""
+        candidates = [path for path in paths if path]
+        if not candidates:
+            status_label.set_label("No keyboards available to identify.")
+            return
+
+        button.set_sensitive(False)
+        status_label.set_label(
+            "Press any key on the keyboard you want to select (15 seconds)…"
+        )
+
+        def finish(found_path: str | None, error: str | None) -> bool:
+            button.set_sensitive(True)
+
+            if found_path is not None:
+                selected = next(
+                    (
+                        index
+                        for index, path in enumerate(paths)
+                        if path == found_path
+                    ),
+                    None,
+                )
+                if selected is not None:
+                    dropdown.set_selected(selected)
+                    status_label.set_label(
+                        f"Detected keyboard: {found_path}"
+                    )
+                    return GLib.SOURCE_REMOVE
+
+            status_label.set_label(
+                error or "The detected keyboard is no longer available."
+            )
+            return GLib.SOURCE_REMOVE
+
+        def listen() -> None:
+            # InputDevice instances are unhashable. Use file descriptors
+            # as keys instead.
+            devices: dict[int, InputDevice] = {}
+            found_path = None
+            error = None
+
+            try:
+                for path in candidates:
+                    try:
+                        device = InputDevice(path)
+                        devices[device.fd] = device
+                    except OSError:
+                        continue
+
+                if not devices:
+                    error = "Could not open any keyboard devices."
+                else:
+                    deadline = time.monotonic() + 15
+
+                    while time.monotonic() < deadline:
+                        remaining = deadline - time.monotonic()
+                        readable, _, _ = select.select(
+                            list(devices.keys()),
+                            [],
+                            [],
+                            min(0.25, remaining),
+                        )
+
+                        for fd in readable:
+                            device = devices.get(fd)
+                            if device is None:
+                                continue
+
+                            try:
+                                events = device.read()
+                                for event in events:
+                                    if (
+                                        event.type == ecodes.EV_KEY
+                                        and event.value == 1
+                                    ):
+                                        found_path = device.path
+                                        break
+                            except OSError:
+                                devices.pop(fd, None)
+                                device.close()
+
+                            if found_path is not None:
+                                break
+
+                        if found_path is not None:
+                            break
+
+                    if found_path is None:
+                        error = "No key press detected. Try again."
+
+            except Exception as exc:
+                error = f"Keyboard identification failed: {exc}"
+
+            finally:
+                for device in devices.values():
+                    try:
+                        device.close()
+                    except OSError:
+                        pass
+
+            GLib.idle_add(finish, found_path, error)
+
+        threading.Thread(
+            target=listen,
+            name="roseblox-dive-identify",
+            daemon=True,
+        ).start()
 
     # --- state --------------------------------------------------------------
 
@@ -339,6 +523,12 @@ class IntegrationsPage(Gtk.Box):
         schema = manifest.settings_schema
         fields = schema["fields"]
 
+        print("[Dive UI DEBUG] package:", package_id)
+        print(
+            "[Dive UI DEBUG] fields:",
+            [(field["key"], field["type"]) for field in fields],
+        )
+
         dialog = Gtk.Window()
         dialog.set_title(f"{manifest.name} settings")
         dialog.set_transient_for(self.window)
@@ -370,6 +560,7 @@ class IntegrationsPage(Gtk.Box):
         scrolled.set_child(fields_box)
 
         controls = {}
+        device_choices: dict[str, list[str]] = {}
 
         for field in fields:
             key = field["key"]
@@ -395,6 +586,20 @@ class IntegrationsPage(Gtk.Box):
                 control.set_active(value)
                 control.set_state(value)
                 control.set_valign(Gtk.Align.CENTER)
+            elif field_type == "integer":
+                minimum = field.get("minimum", 0)
+                maximum = field.get("maximum", 100)
+
+                control = Gtk.SpinButton.new_with_range(
+                    float(minimum),
+                    float(maximum),
+                    1.0,
+                )
+                control.set_digits(0)
+                control.set_numeric(True)
+                control.set_snap_to_ticks(True)
+                control.set_value(float(value))
+                control.set_size_request(110, -1)
 
             elif field_type == "choice":
                 choices = field["choices"]
@@ -410,6 +615,84 @@ class IntegrationsPage(Gtk.Box):
                 )
                 control.set_selected(selected)
                 control.set_size_request(150, -1)
+
+            elif (
+                field_type == "path"
+                and package_id == "roseblox-dive"
+                and key == "device_path"
+            ):
+                choices, discovery_status = self._dive_keyboard_choices(str(value))
+                paths = [path for _label, path in choices]
+                device_choices[key] = paths
+
+                model = Gtk.StringList.new(
+                    [label for label, _path in choices]
+                )
+                control = Gtk.DropDown.new(model, None)
+                control.set_selected(
+                    next(
+                        (
+                            index
+                            for index, path in enumerate(paths)
+                            if path == value
+                        ),
+                        0,
+                    )
+                )
+                control.set_hexpand(True)
+
+                refresh_button = Gtk.Button.new_from_icon_name(
+                    "view-refresh-symbolic"
+                )
+                refresh_button.set_valign(Gtk.Align.CENTER)
+                refresh_button.set_tooltip_text("Refresh keyboard devices")
+
+                status_label = Gtk.Label(
+                    label=discovery_status,
+                    xalign=0,
+                    wrap=True,
+                )
+                status_label.add_css_class("dim-label")
+
+                refresh_button.connect(
+                    "clicked",
+                    self._refresh_dive_keyboard_choices,
+                    control,
+                    paths,
+                    status_label,
+                )
+
+                identify_button = Gtk.Button(label="Identify")
+                identify_button.set_valign(Gtk.Align.CENTER)
+                identify_button.set_tooltip_text(
+                    "Press a key on the keyboard you want to select"
+                )
+                identify_button.connect(
+                    "clicked",
+                    self._identify_dive_keyboard,
+                    control,
+                    paths,
+                    status_label,
+                )
+
+                row.append(control)
+                row.append(identify_button)
+                row.append(refresh_button)
+                fields_box.append(row)
+                fields_box.append(status_label)
+
+                description = field.get("description", "")
+                if description:
+                    help_label = Gtk.Label(
+                        label=description,
+                        xalign=0,
+                        wrap=True,
+                    )
+                    help_label.add_css_class("dim-label")
+                    fields_box.append(help_label)
+
+                controls[key] = (field, control)
+                continue
 
             else:
                 control = Gtk.Entry()
@@ -482,13 +765,23 @@ class IntegrationsPage(Gtk.Box):
 
                         value = choices[selected]["value"]
 
-                    elif field_type == "integer":
-                        try:
-                            value = int(control.get_text())
-                        except ValueError as exc:
+                    elif (
+                        field_type == "path"
+                        and package_id == "roseblox-dive"
+                        and key == "device_path"
+                    ):
+                        selected = control.get_selected()
+                        paths = device_choices[key]
+
+                        if selected >= len(paths):
                             raise IntegrationSettingsError(
-                                f"{field['label']} must be an integer."
-                            ) from exc
+                                "Invalid keyboard device selection."
+                            )
+
+                        value = paths[selected]
+
+                    elif field_type == "integer":
+                        value = control.get_value_as_int()
 
                     else:
                         value = control.get_text()
@@ -525,6 +818,14 @@ class IntegrationsPage(Gtk.Box):
                     Integrations(entries=tuple(updated_entries))
                 )
 
+                manager = getattr(
+                    self.window,
+                    "integration_runtime_manager",
+                    None,
+                )
+                if manager is not None:
+                    manager.update_config(package_id, validated_config)
+
             except (
                 IntegrationSettingsError,
                 SetupSettingsError,
@@ -537,6 +838,7 @@ class IntegrationsPage(Gtk.Box):
             self._refresh()
 
         save_button.connect("clicked", on_save)
+        print("[Dive UI DEBUG] controls:", list(controls.keys()))
         dialog.present()
 
     # --- actions ------------------------------------------------------------
@@ -587,18 +889,44 @@ class IntegrationsPage(Gtk.Box):
 
     def _on_toggle(self, _switch: Gtk.Switch, state: bool, name: str) -> None:
         integrations = self._current()
+        target = next(
+            (entry for entry in integrations.entries if entry.name == name),
+            None,
+        )
+        if target is None:
+            self._refresh()
+            return
+
         entries = tuple(
             replace(entry, enabled=state) if entry.name == name else entry
             for entry in integrations.entries
         )
-        self._save(Integrations(entries=entries))
+        if not self._save(Integrations(entries=entries)):
+            return
+
+        package_id = target.resolved_package_id
+        discovery = getattr(self.window, "integration_discovery", None)
+        manager = getattr(self.window, "integration_runtime_manager", None)
+
+        if (
+            package_id is not None
+            and discovery is not None
+            and package_id in discovery.integrations
+            and manager is not None
+        ):
+            if state:
+                manager.enable(package_id)
+            else:
+                manager.disable(package_id)
+
+        self._refresh()
 
     def _on_remove(self, _button: Gtk.Button, name: str) -> None:
         integrations = self._current()
         entries = tuple(entry for entry in integrations.entries if entry.name != name)
         self._save(Integrations(entries=entries))
 
-    def _save(self, integrations: Integrations) -> None:
+    def _save(self, integrations: Integrations) -> bool:
         error: Exception | None = None
         try:
             self.setup_store.save_integrations(integrations)
@@ -607,3 +935,5 @@ class IntegrationsPage(Gtk.Box):
         self._refresh()
         if error is not None:
             self.summary_label.set_label(f"Could not save: {error}")
+            return False
+        return True

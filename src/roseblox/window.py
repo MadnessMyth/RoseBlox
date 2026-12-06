@@ -251,12 +251,19 @@ class RosebloxWindow(Adw.ApplicationWindow):
             if entry.enabled
             for package_id in (entry.resolved_package_id,)
             if package_id is not None
+            and package_id in self.integration_discovery.integrations
         )
+        configs = {
+            package_id: entry.config
+            for entry in self.setup_state.integrations.entries
+            if (package_id := entry.resolved_package_id) is not None
+        }
         # Do not expose the GTK window or application internals to packages.
         self.integration_runtime_manager = IntegrationRuntimeManager(
             self.integration_discovery,
             object(),
             enabled_ids,
+            configs=configs,
         )
         self.integration_runtime_manager.start_all()
 

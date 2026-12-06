@@ -152,6 +152,32 @@ class IntegrationHost(Protocol):
     implemented. It is not a sandbox or a permission-enforcement mechanism.
     """
 
+    def get_integration_config(
+        self,
+        package_id: str,
+    ) -> Mapping[str, object]: ...
+
+
+class _IntegrationHostProxy:
+    """Expose integration-specific configuration without exposing the window."""
+
+    def __init__(
+        self,
+        host: IntegrationHost,
+        configs: Mapping[str, Mapping[str, object]],
+    ) -> None:
+        self._host = host
+        self._configs = configs
+
+    def get_integration_config(
+        self,
+        package_id: str,
+    ) -> Mapping[str, object]:
+        return MappingProxyType(dict(self._configs.get(package_id, {})))
+
+    def __getattr__(self, name: str):
+        return getattr(self._host, name)
+
 
 class IntegrationRuntime(Protocol):
     """Runtime lifecycle for one enabled integration."""
@@ -301,16 +327,57 @@ class IntegrationRuntimeManager:
         discovery: IntegrationDiscovery,
         host: IntegrationHost,
         enabled_ids: tuple[str, ...] | list[str] | set[str],
+        *,
+        configs: Mapping[str, Mapping[str, object]] | None = None,
     ) -> None:
         self._discovery = discovery
-        self._host = host
-        self._enabled_ids = tuple(dict.fromkeys(enabled_ids))
+        self._configs = {
+            package_id: dict(config)
+            for package_id, config in (configs or {}).items()
+        }
+        self._host = _IntegrationHostProxy(host, self._configs)
+        self._enabled_ids = list(dict.fromkeys(enabled_ids))
         self._runtimes: dict[str, IntegrationRuntime] = {}
         self._failed: set[str] = set()
         self._sessions: dict[str, SessionContext] = {}
         self._issues: list[IntegrationRuntimeIssue] = []
         self._started = False
         self._stopped = False
+
+    def update_config(
+        self,
+        integration_id: str,
+        config: Mapping[str, object],
+    ) -> bool:
+        """Save new runtime configuration and reload an enabled integration."""
+        if self._stopped or not isinstance(config, Mapping):
+            return False
+
+        self._configs[integration_id] = dict(config)
+
+        if not self._started or integration_id not in self._enabled_ids:
+            return True
+
+        return self.reload(integration_id)
+
+    def reload(self, integration_id: str) -> bool:
+        """Restart one integration and replay its active sessions."""
+        if self._stopped or integration_id not in self._enabled_ids:
+            return False
+
+        runtime = self._runtimes.pop(integration_id, None)
+        if runtime is not None:
+            if not self._cleanup_runtime(
+                integration_id,
+                runtime,
+                tuple(self._sessions.values()),
+            ):
+                return False
+
+        # A configuration reload also gives a previously failed integration
+        # another opportunity to start.
+        self._failed.discard(integration_id)
+        return self._start_runtime(integration_id)
 
     @property
     def active_ids(self) -> tuple[str, ...]:
@@ -338,40 +405,107 @@ class IntegrationRuntimeManager:
 
         self._started = True
 
-        for integration_id in self._enabled_ids:
-            integration = self._discovery.integrations.get(integration_id)
-            if integration is None:
-                self._record_issue(
-                    integration_id,
-                    "discovery",
-                    "Integration is not present in the discovery registry.",
-                )
-                self._failed.add(integration_id)
-                continue
+        for integration_id in tuple(self._enabled_ids):
+            self._start_runtime(integration_id)
 
-            runtime = None
-            try:
-                runtime = integration.create_runtime(self._host)
-                if runtime is None:
-                    raise TypeError("create_runtime() returned None.")
+    def enable(self, integration_id: str) -> bool:
+        """Enable an integration and notify it about all active sessions.
 
-                for method_name in (
-                    "start",
-                    "on_session_started",
-                    "on_session_ended",
-                    "stop",
-                ):
-                    if not callable(getattr(runtime, method_name, None)):
-                        raise TypeError(f"Runtime does not implement {method_name}().")
+        Returns False when the integration is unavailable or has failed
+        during this manager's lifetime.
+        """
+        if self._stopped or integration_id in self._failed:
+            return False
 
-                runtime.start()
-                self._runtimes[integration_id] = runtime
+        if integration_id in self._runtimes:
+            return True
 
-            except Exception as error: # noqa: BLE001
-                self._failed.add(integration_id)
-                self._record_issue(integration_id, "start", error)
-                if runtime is not None:
-                    self._stop_failed_runtime(integration_id, runtime)
+        if integration_id not in self._enabled_ids:
+            self._enabled_ids.append(integration_id)
+
+        if not self._started:
+            return True
+
+        return self._start_runtime(integration_id)
+
+    def disable(self, integration_id: str) -> bool:
+        """End all active sessions and stop one integration.
+
+        A successful manual disable does not mark the integration as failed.
+        Lifecycle errors are recorded and do mark it as failed.
+        """
+        self._enabled_ids = [
+            item for item in self._enabled_ids if item != integration_id
+        ]
+
+        runtime = self._runtimes.pop(integration_id, None)
+        if runtime is None:
+            return integration_id not in self._failed
+
+        return self._cleanup_runtime(
+            integration_id,
+            runtime,
+            tuple(self._sessions.values()),
+        )
+
+    def _start_runtime(self, integration_id: str) -> bool:
+        """Create, start, and synchronize one runtime."""
+        if integration_id in self._failed or integration_id in self._runtimes:
+            return False
+
+        integration = self._discovery.integrations.get(integration_id)
+        if integration is None:
+            self._record_issue(
+                integration_id,
+                "discovery",
+                "Integration is not present in the discovery registry.",
+            )
+            self._failed.add(integration_id)
+            return False
+
+        runtime = None
+        try:
+            runtime = integration.create_runtime(self._host)
+            if runtime is None:
+                raise TypeError("create_runtime() returned None.")
+
+            for method_name in (
+                "start",
+                "on_session_started",
+                "on_session_ended",
+                "stop",
+            ):
+                if not callable(getattr(runtime, method_name, None)):
+                    raise TypeError(f"Runtime does not implement {method_name}().")
+
+            runtime.start()
+            self._runtimes[integration_id] = runtime
+
+            notified_sessions = []
+            for session in tuple(self._sessions.values()):
+                # Include the attempted session in cleanup if its callback
+                # raises after partially initializing integration state.
+                notified_sessions.append(session)
+                try:
+                    runtime.on_session_started(session)
+                except Exception as error:  # noqa: BLE001
+                    self._disable_runtime(
+                        integration_id,
+                        runtime,
+                        "session_started",
+                        error,
+                        cleanup_sessions=tuple(notified_sessions),
+                    )
+                    return False
+
+            return True
+
+        except Exception as error:  # noqa: BLE001
+            self._failed.add(integration_id)
+            self._record_issue(integration_id, "start", error)
+            if runtime is not None:
+                self._stop_failed_runtime(integration_id, runtime)
+            return False
 
     def session_started(self, session: SessionContext) -> None:
         """Publish a newly started session to all healthy runtimes."""
@@ -424,10 +558,11 @@ class IntegrationRuntimeManager:
 
         for integration_id, runtime in reversed(tuple(self._runtimes.items())):
             self._runtimes.pop(integration_id, None)
-            try:
-                runtime.stop()
-            except Exception as error: # noqa: BLE001
-                self._record_issue(integration_id, "stop", error)
+            self._cleanup_runtime(
+                integration_id,
+                runtime,
+                tuple(self._sessions.values()),
+            )
 
         self._sessions.clear()
 
@@ -437,11 +572,18 @@ class IntegrationRuntimeManager:
         runtime: IntegrationRuntime,
         stage: str,
         error: Exception,
+        *,
+        cleanup_sessions: tuple[SessionContext, ...] | None = None,
     ) -> None:
         self._runtimes.pop(integration_id, None)
         self._failed.add(integration_id)
         self._record_issue(integration_id, stage, error)
-        self._stop_failed_runtime(integration_id, runtime)
+        sessions = (
+            tuple(self._sessions.values())
+            if cleanup_sessions is None
+            else cleanup_sessions
+        )
+        self._cleanup_runtime(integration_id, runtime, sessions)
 
     def _stop_failed_runtime(
         self,
@@ -452,6 +594,33 @@ class IntegrationRuntimeManager:
             runtime.stop()
         except Exception as error: # noqa: BLE001
             self._record_issue(integration_id, "cleanup", error)
+
+    def _cleanup_runtime(
+        self,
+        integration_id: str,
+        runtime: IntegrationRuntime,
+        sessions: tuple[SessionContext, ...],
+    ) -> bool:
+        """End delivered sessions and stop a runtime exactly once."""
+        failed = False
+
+        for session in sessions:
+            try:
+                runtime.on_session_ended(session)
+            except Exception as error:  # noqa: BLE001
+                failed = True
+                self._record_issue(integration_id, "session_ended", error)
+
+        try:
+            runtime.stop()
+        except Exception as error:  # noqa: BLE001
+            failed = True
+            self._record_issue(integration_id, "stop", error)
+
+        if failed:
+            self._failed.add(integration_id)
+
+        return not failed
 
     def _record_issue(
         self,
