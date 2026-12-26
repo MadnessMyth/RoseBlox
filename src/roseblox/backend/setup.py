@@ -11,6 +11,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .hooks import AppHooks
 from .microphone import DEFAULT_RELEASE_DELAY_MS, MICROPHONE_MODES, MODE_TOGGLE, validate_release_delay
 from .microphone_sounds import DEFAULT_VOLUME, MicrophoneSounds, validate_sound_path, validate_volume
 
@@ -161,9 +162,13 @@ class SetupState:
     expanded_sections: dict[str, bool] = field(default_factory=dict)
     while_playing: WhilePlaying = field(default_factory=WhilePlaying)
     network_settings: NetworkSettings = field(default_factory=NetworkSettings)
+    hooks: dict[str, AppHooks] = field(default_factory=dict)
 
     def close_preference(self, app_type: str) -> ClosePreference:
         return self.close_after_launch.get(app_type, ClosePreference())
+
+    def app_hooks(self, app_type: str) -> AppHooks:
+        return self.hooks.get(app_type, AppHooks())
 
     def checks_updates(self, app_type: str) -> bool:
         """Whether the background checker looks for ``app_type`` updates; apps not listed are checked."""
@@ -221,6 +226,7 @@ class SetupStore:
             expanded_sections=self._expanded_sections(document.get("expanded_sections", {})),
             while_playing=self._while_playing(document.get("while_playing", {})),
             network_settings=self._network_settings(document.get("network_settings", {})),
+            hooks=self._hooks(document.get("hooks", {})),
         )
 
     def complete_onboarding(self) -> SetupState:
@@ -347,6 +353,22 @@ class SetupStore:
             "max_servers": settings.max_servers,
         })
 
+    def save_hooks(self, app_type: str, hooks: AppHooks) -> SetupState:
+        self._require_app_type(app_type)
+        hooks.validate()
+
+        def change(document: dict) -> None:
+            document["hooks"] = {
+                **(document.get("hooks") or {}),
+                app_type: {
+                    "enabled": hooks.enabled,
+                    "on_launch": hooks.on_launch.strip(),
+                    "on_exit": hooks.on_exit.strip(),
+                },
+            }
+
+        return self._modify(change)
+
     def save_section_expanded(self, section: str, expanded: bool) -> SetupState:
         if not isinstance(section, str) or not section or not isinstance(expanded, bool):
             raise ValueError("Invalid Settings section state.")
@@ -411,6 +433,23 @@ class SetupStore:
             ).validate()
         except ValueError as error:
             raise invalid from error
+
+    @staticmethod
+    def _hooks(value: object) -> dict[str, AppHooks]:
+        invalid = SetupSettingsError("Saved hooks are invalid; the file was not changed.")
+        if not isinstance(value, dict):
+            raise invalid
+        hooks = {}
+        for app_type, entry in value.items():
+            if app_type not in APP_TYPES or not isinstance(entry, dict):
+                raise invalid
+            try:
+                hooks[app_type] = AppHooks(
+                    entry.get("enabled", False), entry.get("on_launch", ""), entry.get("on_exit", "")
+                ).validate()
+            except ValueError as error:
+                raise invalid from error
+        return hooks
 
     @staticmethod
     def _expanded_sections(value: object) -> dict[str, bool]:

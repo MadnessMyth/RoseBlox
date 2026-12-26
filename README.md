@@ -68,6 +68,7 @@ To update Roseblox later, see [Update](docs/INSTALL.md#update). To remove it, se
 - **More than one Roblox Player** at the same time, side by side.
 - **Studio:** open `.rbxl` and `.rbxlx` place files directly.
 - **Playtime:** how long you have played Roblox Player and Roblox Studio from Roseblox, on each app's page.
+- **Hooks:** run your own commands when Roblox Player or Roblox Studio starts and exits.
 - **Your look:** dark or light, Roseblox's pink theme or your desktop's colors, and a choice of accent colors.
 
 ## Help

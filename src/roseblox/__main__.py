@@ -4,9 +4,9 @@ import sys
 
 
 def main() -> int:
-    # The update checker, activity watcher, playtime tracker and microphone command run in the background,
-    # so they never load GTK.
-    if sys.argv[1:2] in (["--update-service"], ["--activity-watch"], ["--playtime"], ["--mic"]):
+    # The update checker, activity watcher, playtime tracker, hook runner and microphone command run in the
+    # background, so they never load GTK.
+    if sys.argv[1:2] in (["--update-service"], ["--activity-watch"], ["--playtime"], ["--hooks"], ["--mic"]):
         from .backend.appimage import restore_host_environment
 
         restore_host_environment()
@@ -22,6 +22,10 @@ def main() -> int:
         from .playtime_service import main as run_playtime
 
         return run_playtime(sys.argv)
+    if sys.argv[1:2] == ["--hooks"]:
+        from .hooks_service import main as run_hooks
+
+        return run_hooks(sys.argv)
     if sys.argv[1:2] == ["--mic"]:
         from .microphone_service import command_main
 
