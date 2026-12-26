@@ -12,7 +12,6 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 
-from evdev import InputDevice, ecodes
 from gi.repository import Adw, GLib, Gtk
 
 from ..backend.integration_reconciliation import reconcile_integrations
@@ -237,6 +236,9 @@ class IntegrationsPage(Gtk.Box):
             error = None
 
             try:
+                # Only Dive needs evdev, so Roseblox must open without it.
+                from evdev import InputDevice, ecodes
+
                 for path in candidates:
                     try:
                         device = InputDevice(path)

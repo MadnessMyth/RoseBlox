@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1338,6 +1340,14 @@ class RealWindowTests(unittest.TestCase):
 
 
 class EntryPointTests(unittest.TestCase):
+    def test_the_window_loads_without_evdev(self):
+        code = "import sys; sys.modules['evdev'] = None; import roseblox.window, roseblox.pages.integrations_page"
+        source = str(Path(__file__).resolve().parents[1] / "src")
+        result = subprocess.run(
+            [sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": source}, capture_output=True, text=True
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_activation_reopens_the_same_window_while_a_session_is_running(self):
         from roseblox.application import RosebloxApplication
 
