@@ -223,7 +223,7 @@ Roseblox reads these events from the log the Roblox Player writes inside the Ros
 
 ### Hooks
 
-**Settings → Hooks** runs your own commands when Roblox starts and exits, with separate commands for Roblox Player and Roblox Studio. Turn on **Roblox Player hooks** or **Roblox Studio hooks**, type a command, and press Enter or the check mark to save it. For example:
+**Settings → Hooks** runs your own commands when Roblox starts and exits, with separate commands for Roblox Player and Roblox Studio. Turn on **Roblox Player hooks** or **Roblox Studio hooks**, and type a command; it is saved as you type. For example:
 
 ```sh
 notify-send "Roblox started"

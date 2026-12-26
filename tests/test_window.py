@@ -448,19 +448,17 @@ class RealWindowTests(unittest.TestCase):
         ):
             spawn.return_value = SimpleNamespace(pid=5000)
             expander.set_enable_expansion(True)
-            self.assertEqual("No commands yet.", expander.get_subtitle())
+            self.assertEqual("Enter a command below; nothing runs yet.", expander.get_subtitle())
             player._start_hooks(session, "player")
             spawn.assert_not_called()
 
             launch_row.set_text(" echo hi ")
-            exit_row.set_text("typed but not applied")
-            launch_row.emit("apply")
             self.assertEqual(AppHooks(True, "echo hi", ""), store.load().app_hooks("player"))
-            self.assertEqual("echo hi", launch_row.get_text())
+            self.assertEqual(" echo hi ", launch_row.get_text())
             self.assertEqual("Runs a command on launch.", expander.get_subtitle())
             window._apply_rosemary_status(window.rosemary_status)
-            self.assertEqual("typed but not applied", exit_row.get_text())
-            exit_row.emit("apply")
+            self.assertEqual(" echo hi ", launch_row.get_text())
+            exit_row.set_text("echo bye")
             self.assertEqual("Runs a command on launch and exit.", expander.get_subtitle())
 
             player._start_hooks(session, "studio")
@@ -475,7 +473,7 @@ class RealWindowTests(unittest.TestCase):
         self.assertEqual("Not saved: disk full", expander.get_subtitle())
 
         expander.set_enable_expansion(False)
-        self.assertEqual(AppHooks(False, "echo hi", "typed but not applied"), store.load().app_hooks("player"))
+        self.assertEqual(AppHooks(False, "echo hi", "echo bye"), store.load().app_hooks("player"))
         self.assertEqual(AppHooks(), store.load().app_hooks("studio"))
 
     def test_while_playing_switches_save_and_use_roseblox_discord_application(self):

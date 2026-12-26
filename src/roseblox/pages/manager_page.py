@@ -2019,8 +2019,8 @@ class SettingsPage(Gtk.Box):
             launch_row.set_title("Command on launch")
             exit_row.set_title("Command on exit")
             for field_name, row in (("on_launch", launch_row), ("on_exit", exit_row)):
-                row.set_show_apply_button(True)
-                row.connect("apply", self._hook_command_applied, app_type, field_name)
+                # Saved while typing, so a command is never left unsaved without a sign of it.
+                row.connect("changed", self._hook_command_changed, app_type, field_name)
                 self._add_inner_row(expander, row)
             expander.connect("notify::enable-expansion", self._hooks_switched, app_type)
             hooks_group.add(expander)
@@ -2529,10 +2529,10 @@ class SettingsPage(Gtk.Box):
         self._hooks_block = True
         try:
             expander.set_enable_expansion(hooks.enabled)
-            # Only a value that changed is set, because the page also refreshes while a command is being typed.
-            if hooks.on_launch != shown.on_launch and launch_row.get_text() != hooks.on_launch:
+            # Only a value that changed elsewhere is set, so typing, including a space at the end, is left alone.
+            if hooks.on_launch != shown.on_launch and launch_row.get_text().strip() != hooks.on_launch:
                 launch_row.set_text(hooks.on_launch)
-            if hooks.on_exit != shown.on_exit and exit_row.get_text() != hooks.on_exit:
+            if hooks.on_exit != shown.on_exit and exit_row.get_text().strip() != hooks.on_exit:
                 exit_row.set_text(hooks.on_exit)
         finally:
             self._hooks_block = False
@@ -2547,7 +2547,7 @@ class SettingsPage(Gtk.Box):
         elif not hooks.enabled:
             subtitle = "Off."
         elif not events:
-            subtitle = "No commands yet."
+            subtitle = "Enter a command below; nothing runs yet."
         else:
             subtitle = f"Runs a command on {' and '.join(events)}."
         self._hook_rows[app_type][0].set_subtitle(subtitle)
@@ -2560,7 +2560,9 @@ class SettingsPage(Gtk.Box):
         if enabled:
             expander.set_expanded(True)
 
-    def _hook_command_applied(self, row, app_type: str, field_name: str) -> None:
+    def _hook_command_changed(self, row, app_type: str, field_name: str) -> None:
+        if self._hooks_block:
+            return
         self._save_hooks(app_type, **{field_name: row.get_text().strip()})
 
     def _save_hooks(self, app_type: str, **changes) -> None:
