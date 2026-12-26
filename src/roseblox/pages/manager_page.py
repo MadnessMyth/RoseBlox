@@ -25,6 +25,7 @@ from ..backend.library import (
     LibraryDataError,
     discover_launch_variants,
 )
+from ..backend.hooks import AppHooks
 from ..backend.launch_config import LaunchConfigStore, effective_environment
 from ..backend.rosemary_paths import guest_path
 from ..backend.mods import prepare_launch as prepare_mods
@@ -53,6 +54,7 @@ from .freeze_hotkey import FreezeHotkey
 from ..backend.updates import APP_TITLES, NotificationLog, UpdateCheckerError, _spawn_detached
 from ..activity_service import watcher_arguments
 from ..backend.playtime import PlaytimeError, PlaytimeStore, describe as describe_playtime
+from ..hooks_service import hooks_arguments
 from ..playtime_service import tracker_arguments
 from ..toast_service import display_reason
 from .rosemary_text import (
@@ -1455,6 +1457,7 @@ class InstallationPage(Gtk.Box):
         if app_type == "player":
             self._start_activity_watcher(session)
         self._start_playtime_tracker(session, app_type)
+        self._start_hooks(session, app_type)
         started = getattr(self.window, "application_started", None)
         if started is not None and app_type is not None:
             started(app_type, session, from_link)
@@ -1497,6 +1500,25 @@ class InstallationPage(Gtk.Box):
             center = getattr(self.window, "notification_center", None)
             if center is not None:
                 center.notify(app_type, f"Playtime is not being counted: {error}", "failed")
+            return
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, process.pid, lambda *_: None)
+
+    def _start_hooks(self, session: LaunchSession, app_type: str | None) -> None:
+        setup_state = getattr(self.window, "setup_state", None)
+        start_time = getattr(session, "start_time", None)
+        if app_type not in APP_TITLES or start_time is None or setup_state is None:
+            return
+        if not setup_state.app_hooks(app_type).active:
+            return
+        try:
+            process = _spawn_detached(
+                hooks_arguments(app_type, session.process.pid, start_time),
+                default_log_directory() / "hooks.log",
+            )
+        except OSError as error:
+            center = getattr(self.window, "notification_center", None)
+            if center is not None:
+                center.notify(app_type, f"Hooks did not start: {error}", "failed")
             return
         GLib.child_watch_add(GLib.PRIORITY_DEFAULT, process.pid, lambda *_: None)
 
@@ -1977,6 +1999,35 @@ class SettingsPage(Gtk.Box):
         networking.add(self.network_message)
         self._show_network_settings(NetworkSettings())
 
+        hooks = self._section(
+            "hooks",
+            "Hooks",
+            "Run your own commands on this computer when Roblox starts and exits, even after Roseblox closes. "
+            "Changes apply from the next launch.",
+        )
+        hooks_group = Adw.PreferencesGroup.new()
+        self._hooks_block = False
+        self._shown_hooks = {app_type: AppHooks() for app_type in APP_TITLES}
+        self._hook_rows: dict[str, tuple[Adw.ExpanderRow, Adw.EntryRow, Adw.EntryRow]] = {}
+        for app_type, title in APP_TITLES.items():
+            expander = Adw.ExpanderRow.new()
+            expander.set_title(f"{title} hooks")
+            expander.set_show_enable_switch(True)
+            expander.set_enable_expansion(False)
+            expander.set_expanded(False)
+            launch_row, exit_row = Adw.EntryRow.new(), Adw.EntryRow.new()
+            launch_row.set_title("Command on launch")
+            exit_row.set_title("Command on exit")
+            for field_name, row in (("on_launch", launch_row), ("on_exit", exit_row)):
+                row.set_show_apply_button(True)
+                row.connect("apply", self._hook_command_applied, app_type, field_name)
+                self._add_inner_row(expander, row)
+            expander.connect("notify::enable-expansion", self._hooks_switched, app_type)
+            hooks_group.add(expander)
+            self._hook_rows[app_type] = (expander, launch_row, exit_row)
+            self._describe_hooks(app_type, AppHooks())
+        hooks.add(hooks_group)
+
         links = self._section(
             "links",
             "Roblox Links",
@@ -2297,6 +2348,8 @@ class SettingsPage(Gtk.Box):
             self._show_multiple(setup_state.multiple_players)
             self._show_while_playing(setup_state.while_playing)
             self._show_network_settings(setup_state.network_settings)
+            for app_type in self._hook_rows:
+                self._show_hooks(app_type, setup_state.app_hooks(app_type))
             if setup_state.while_playing.microphone_toggle:
                 self.microphone_hotkey.start()
             if setup_state.while_playing.freeze_keybind:
@@ -2469,6 +2522,58 @@ class SettingsPage(Gtk.Box):
         else:
             subtitle = "Closes after every launch."
         expander.set_subtitle(subtitle)
+
+    def _show_hooks(self, app_type: str, hooks: AppHooks) -> None:
+        expander, launch_row, exit_row = self._hook_rows[app_type]
+        shown, self._shown_hooks[app_type] = self._shown_hooks[app_type], hooks
+        self._hooks_block = True
+        try:
+            expander.set_enable_expansion(hooks.enabled)
+            # Only a value that changed is set, because the page also refreshes while a command is being typed.
+            if hooks.on_launch != shown.on_launch and launch_row.get_text() != hooks.on_launch:
+                launch_row.set_text(hooks.on_launch)
+            if hooks.on_exit != shown.on_exit and exit_row.get_text() != hooks.on_exit:
+                exit_row.set_text(hooks.on_exit)
+        finally:
+            self._hooks_block = False
+        self._describe_hooks(app_type, hooks)
+
+    def _describe_hooks(self, app_type: str, hooks: AppHooks, error: str | None = None) -> None:
+        events = [
+            name for name, command in (("launch", hooks.on_launch), ("exit", hooks.on_exit)) if command.strip()
+        ]
+        if error:
+            subtitle = error
+        elif not hooks.enabled:
+            subtitle = "Off."
+        elif not events:
+            subtitle = "No commands yet."
+        else:
+            subtitle = f"Runs a command on {' and '.join(events)}."
+        self._hook_rows[app_type][0].set_subtitle(subtitle)
+
+    def _hooks_switched(self, expander, _pspec, app_type: str) -> None:
+        if self._hooks_block:
+            return
+        enabled = expander.get_enable_expansion()
+        self._save_hooks(app_type, enabled=enabled)
+        if enabled:
+            expander.set_expanded(True)
+
+    def _hook_command_applied(self, row, app_type: str, field_name: str) -> None:
+        self._save_hooks(app_type, **{field_name: row.get_text().strip()})
+
+    def _save_hooks(self, app_type: str, **changes) -> None:
+        if self.setup_store is None:
+            return
+        try:
+            state = self.setup_store.save_hooks(app_type, replace(self._shown_hooks[app_type], **changes))
+        except (SetupSettingsError, ValueError) as error:
+            self._show_hooks(app_type, self._shown_hooks[app_type])
+            self._describe_hooks(app_type, self._shown_hooks[app_type], f"Not saved: {str(error)[:300]}")
+            return
+        self.window.setup_state = state
+        self._show_hooks(app_type, state.app_hooks(app_type))
 
     def _build_microphone_rows(self, group: Adw.PreferencesGroup) -> None:
         self.microphone_row = Adw.ExpanderRow.new()

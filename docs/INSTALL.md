@@ -221,6 +221,19 @@ These work with Roblox Player and are off until you turn them on. Turn them on b
 
 Roseblox reads these events from the log the Roblox Player writes inside the Rosemary prefix (`~/Library/Logs/Roblox` in the guest, normally `~/.local/share/rosemary/prefixes/default/root/Users/<you>/Library/Logs/Roblox`). Each Player's own open log is used, so several Players do not mix up their games. `~/.local/state/roseblox/logs/activity.log` records which log was followed, each game joined, and any problem.
 
+### Hooks
+
+**Settings → Hooks** runs your own commands when Roblox starts and exits, with separate commands for Roblox Player and Roblox Studio. Turn on **Roblox Player hooks** or **Roblox Studio hooks**, type a command, and press Enter or the check mark to save it. For example:
+
+```sh
+notify-send "Roblox started"
+```
+
+- **Command on launch** runs once Roblox has started. Roblox does not wait for it.
+- **Command on exit** runs when Roblox closes, crashes or is stopped, even if the Roseblox window is already closed.
+
+Commands run with `sh` in your home folder, as your user, so pipes, `&&` and `~` work. They can read `ROSEBLOX_APP` (`player` or `studio`), `ROSEBLOX_EVENT` (`launch` or `exit`) and `ROSEBLOX_PID`. Changes apply from the next launch, and with two Players open each one runs the hooks. Output and errors go to `~/.local/state/roseblox/logs/hooks.log`. The exit command does not run if you log out or shut down while Roblox is open.
+
 ### Importing from another app
 
 **Settings → Rosemary → Import from another app** (also step 5 of first-time setup) copies FastFlags and settings from another launcher. It lists every supported app, with the files it found. Click **Preview**, or **Choose…** to pick the file or folder yourself, for example a Wine prefix that is not in the usual place.
@@ -298,7 +311,7 @@ The **Performance** page holds launch settings for **Player** and **Studio** sep
 - **Launch arguments** (closed by default): extra arguments for Roblox, passed after the link Roseblox opens and never through a shell. Login ticket and authentication arguments are refused. The preview shows the whole command.
 - **Backups** (closed by default): every change you apply first saves the previous settings of both apps. **Back Up Now** saves a copy at any time, **Restore…** brings one back, and **Reset to Defaults…** clears the settings of the selected app. **Export…** saves the Player and Studio settings to a file, and **Import…** loads such a file as unapplied changes for you to review and apply. The 30 newest backups are kept in `~/.config/roseblox/backups/`.
 - **Caches** (closed by default): Rosemary's Metal shader cache and Roblox's caches, with their sizes. **Move to Trash…** moves one to your desktop's trash, so you can still get it back. Roblox and Rosemary rebuild them by themselves, so the first start afterwards can be slower. Your Roblox login and settings are never touched.
-- **Diagnostics** (closed by default): Rosemary's version, what `rosemary prefix info` reports about the prefix, your GPUs and Vulkan drivers, whether GameMode and MangoHud are installed, and other details for bug reports. **Copy Report** copies them as text, and **Open Logs** opens the folder with Rosemary's output from the last two runs of Player and Studio, the While Playing log (`activity.log`), `playtime.log`, and `roseblox.log` from windows opened by update notifications.
+- **Diagnostics** (closed by default): Rosemary's version, what `rosemary prefix info` reports about the prefix, your GPUs and Vulkan drivers, whether GameMode and MangoHud are installed, and other details for bug reports. **Copy Report** copies them as text, and **Open Logs** opens the folder with Rosemary's output from the last two runs of Player and Studio, the While Playing log (`activity.log`), `playtime.log`, `hooks.log`, and `roseblox.log` from windows opened by update notifications.
 
 - **Measure & compare** (closed by default): measures the running Player or Studio for 30 seconds to 5 minutes. It records CPU use (100% is one core), the busiest thread, memory, and GPU load and memory where the driver reports them (AMD's `amdgpu`, or NVIDIA's `nvidia-smi`; GPU figures cover the whole GPU). Each measurement is saved with the settings in use, such as the preset, presentation mode, graphics quality, Roblox and Rosemary versions, and your notes. Tick two and click **Compare Selected** to see them side by side with the differences highlighted, and a cautious note on whether the CPU or the GPU was the limit. Roblox does not report its frame rate, so use the MangoHud overlay for FPS and frame times. Measurements are kept in `~/.local/state/roseblox/measurements.json` (the 50 newest).
 

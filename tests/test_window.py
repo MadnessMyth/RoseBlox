@@ -430,6 +430,52 @@ class RealWindowTests(unittest.TestCase):
         self.assertTrue(player_link.get_active())
         self.assertTrue(studio_row.get_enable_expansion())
 
+    def test_hooks_are_saved_per_application_and_started_with_the_next_launch(self):
+        from roseblox.backend.hooks import AppHooks
+        from roseblox.backend.setup import SetupSettingsError, SetupStore
+
+        window = self._loaded_window()
+        settings, player = window.settings_page, window.pages["player"]
+        expander, launch_row, exit_row = settings._hook_rows["player"]
+        store = SetupStore(self.config_home / "roseblox" / "setup.json")
+        self.assertEqual("Off.", expander.get_subtitle())
+
+        session = SimpleNamespace(process=SimpleNamespace(pid=4242), start_time=777)
+        with patch("roseblox.pages.manager_page._spawn_detached") as spawn, patch(
+            "roseblox.pages.manager_page.GLib.child_watch_add"
+        ):
+            spawn.return_value = SimpleNamespace(pid=5000)
+            expander.set_enable_expansion(True)
+            self.assertEqual("No commands yet.", expander.get_subtitle())
+            player._start_hooks(session, "player")
+            spawn.assert_not_called()
+
+            launch_row.set_text(" echo hi ")
+            exit_row.set_text("typed but not applied")
+            launch_row.emit("apply")
+            self.assertEqual(AppHooks(True, "echo hi", ""), store.load().app_hooks("player"))
+            self.assertEqual("echo hi", launch_row.get_text())
+            self.assertEqual("Runs a command on launch.", expander.get_subtitle())
+            window._apply_rosemary_status(window.rosemary_status)
+            self.assertEqual("typed but not applied", exit_row.get_text())
+            exit_row.emit("apply")
+            self.assertEqual("Runs a command on launch and exit.", expander.get_subtitle())
+
+            player._start_hooks(session, "studio")
+            spawn.assert_not_called()
+            player._start_hooks(session, "player")
+        spawn.assert_called_once()
+        self.assertEqual(["--hooks", "player", "4242", "777"], spawn.call_args.args[0][3:])
+
+        with patch.object(settings.setup_store, "save_hooks", side_effect=SetupSettingsError("disk full")):
+            expander.set_enable_expansion(False)
+        self.assertTrue(expander.get_enable_expansion())
+        self.assertEqual("Not saved: disk full", expander.get_subtitle())
+
+        expander.set_enable_expansion(False)
+        self.assertEqual(AppHooks(False, "echo hi", "typed but not applied"), store.load().app_hooks("player"))
+        self.assertEqual(AppHooks(), store.load().app_hooks("studio"))
+
     def test_while_playing_switches_save_and_use_roseblox_discord_application(self):
         from roseblox.backend.setup import SetupStore, WhilePlaying
 
@@ -745,7 +791,8 @@ class RealWindowTests(unittest.TestCase):
         window = self._loaded_window()
         settings = window.settings_page
         self.assertEqual(
-            ["appearance", "rosemary", "launching", "playing", "networking", "links", "updates", "advanced"], list(settings._sections)
+            ["appearance", "rosemary", "launching", "playing", "networking", "hooks", "links", "updates", "advanced"],
+            list(settings._sections),
         )
         advanced = settings._sections["advanced"]
         self.assertFalse(advanced.expanded)
