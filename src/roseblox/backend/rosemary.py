@@ -70,6 +70,8 @@ class LaunchSession:
     game_overlay: object | None = None
     game_overlay_problem: str | None = None
     launch_environment: dict[str, str] | None = None
+    # What runs Roblox; see ``clients`` for the ones other than Rosemary.
+    client: str = "rosemary"
 
     def output_text(self) -> str:
         """Rosemary's output so far: the end of its log file, or captured pipe output."""

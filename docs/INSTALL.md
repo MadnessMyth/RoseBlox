@@ -221,6 +221,10 @@ These work with Roblox Player and are off until you turn them on. Turn them on b
 
 Roseblox reads these events from the log the Roblox Player writes inside the Rosemary prefix (`~/Library/Logs/Roblox` in the guest, normally `~/.local/share/rosemary/prefixes/default/root/Users/<you>/Library/Logs/Roblox`). Each Player's own open log is used, so several Players do not mix up their games. `~/.local/state/roseblox/logs/activity.log` records which log was followed, each game joined, and any problem.
 
+### Launch using Sober or Vinegar
+
+With the [Sober](https://sober.vinegarhq.org) or Vinegar Flatpak installed, the Player or Studio card on **Home** has a **Launch using** list. Your choice is also used for Roblox links. Hooks, integrations, playtime, GameMode, the MangoHud overlay and, for Sober, the While Playing features work as they do with Rosemary. MangoHud needs its Flatpak extension, `org.freedesktop.Platform.VulkanLayer.MangoHud`. Other Performance settings, mods, and the Launch buttons on the Player and Studio pages are for Rosemary only.
+
 ### Hooks
 
 **Settings → Hooks** runs your own commands when Roblox starts and exits, with separate commands for Roblox Player and Roblox Studio. Turn on **Roblox Player hooks** or **Roblox Studio hooks**, and type a command; it is saved as you type. For example:

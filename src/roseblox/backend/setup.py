@@ -315,12 +315,17 @@ class SetupState:
     network_settings: NetworkSettings = field(default_factory=NetworkSettings)
     integrations: Integrations = field(default_factory=Integrations)
     hooks: dict[str, AppHooks] = field(default_factory=dict)
+    clients: dict[str, str] = field(default_factory=dict)
 
     def close_preference(self, app_type: str) -> ClosePreference:
         return self.close_after_launch.get(app_type, ClosePreference())
 
     def app_hooks(self, app_type: str) -> AppHooks:
         return self.hooks.get(app_type, AppHooks())
+
+    def client(self, app_type: str) -> str:
+        """What launches ``app_type``: "rosemary" or a key of ``clients.CLIENTS``."""
+        return self.clients.get(app_type, "rosemary")
 
     def checks_updates(self, app_type: str) -> bool:
         """Whether the background checker looks for ``app_type`` updates; apps not listed are checked."""
@@ -377,6 +382,7 @@ class SetupStore:
             network_settings=self._network_settings(document.get("network_settings", {})),
             integrations=self._integrations(document.get("integrations", {})),
             hooks=self._hooks(document.get("hooks", {})),
+            clients=self._clients(document.get("clients", {})),
         )
 
     def complete_onboarding(self) -> SetupState:
@@ -527,6 +533,16 @@ class SetupStore:
 
         return self._modify(change)
 
+    def save_client(self, app_type: str, client: str) -> SetupState:
+        self._require_app_type(app_type)
+        if not isinstance(client, str) or not client:
+            raise ValueError("A Roblox client is required.")
+
+        def change(document: dict) -> None:
+            document["clients"] = {**(document.get("clients") or {}), app_type: client}
+
+        return self._modify(change)
+
     def save_section_expanded(self, section: str, expanded: bool) -> SetupState:
         if not isinstance(section, str) or not section or not isinstance(expanded, bool):
             raise ValueError("Invalid Settings section state.")
@@ -621,6 +637,14 @@ class SetupStore:
             except ValueError as error:
                 raise invalid from error
         return hooks
+
+    @staticmethod
+    def _clients(value: object) -> dict[str, str]:
+        if not isinstance(value, dict) or any(
+            key not in APP_TYPES or not isinstance(client, str) for key, client in value.items()
+        ):
+            raise SetupSettingsError("Saved Roblox clients are invalid; the file was not changed.")
+        return dict(value)
 
     @staticmethod
     def _expanded_sections(value: object) -> dict[str, bool]:

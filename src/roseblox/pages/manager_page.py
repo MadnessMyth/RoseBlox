@@ -26,6 +26,15 @@ from ..backend.library import (
     discover_launch_variants,
 )
 from ..backend.hooks import AppHooks
+from ..backend.clients import (
+    CLIENTS,
+    ClientError,
+    FlatpakClient,
+    launch_client,
+    session_key,
+    stop_client,
+    wait_for_client,
+)
 from ..backend.launch_config import LaunchConfigStore, effective_environment
 from ..backend.rosemary_paths import guest_path
 from ..backend.mods import prepare_launch as prepare_mods
@@ -90,6 +99,11 @@ from ..backend.version_settings import (
 
 _NOT_CHECKED = object()
 MICROPHONE_MODE_TITLES = {"toggle": "Toggle", "hold": "Hold"}
+
+
+def _client_name(session) -> str:
+    client = CLIENTS.get(getattr(session, "client", None))
+    return client.name if client is not None else "Rosemary"
 
 
 def _wants_in_game_banner(setup_state) -> bool:
@@ -1272,6 +1286,49 @@ class InstallationPage(Gtk.Box):
             target=self._launch_worker, args=(record.id, record, (uri,)), daemon=True
         ).start()
 
+    def request_client_toggle(self, client: FlatpakClient) -> None:
+        """Launch Sober or Vinegar, or stop the one Roseblox launched."""
+        key = session_key(client)
+        session = self._sessions.get(key)
+        if session is None:
+            if not self._active(key):
+                self._begin_client_launch(client)
+            return
+        if key in self._stopping_ids:
+            return
+        self._stopping_ids.add(key)
+        self._refresh_all(reload_library=False)
+        threading.Thread(target=self._stop_worker, args=(key, session), daemon=True).start()
+
+    def request_client_url(self, client: FlatpakClient, uri: str) -> None:
+        if self._active(session_key(client)):
+            self._show_error("Application already active", f"Close {client.name} before opening another Roblox link.")
+            return
+        self._begin_client_launch(client, uri)
+
+    def _begin_client_launch(self, client: FlatpakClient, uri: str | None = None) -> None:
+        self._launching_ids.add(session_key(client))
+        self._refresh_all(reload_library=False)
+        threading.Thread(target=self._client_worker, args=(client, uri), daemon=True).start()
+
+    def _client_worker(self, client: FlatpakClient, uri: str | None) -> None:
+        key = session_key(client)
+        try:
+            config = LaunchConfigStore().load(client.app_type)
+            session = launch_client(
+                client,
+                uri,
+                show_mangohud=config.mangohud,
+                in_game_banner=client.app_type == "player"
+                and (_wants_in_game_banner(getattr(self.window, "setup_state", None)) or config.mangohud),
+                use_gamemode=config.gamemode,
+            )
+            wait_for_client(session)
+        except Exception as error:
+            GLib.idle_add(self._launch_failed, key, str(error))
+            return
+        GLib.idle_add(self._launch_ready, key, session, client.app_type, uri is not None)
+
     def _active(self, installation_id: str) -> bool:
         return (
             installation_id in self._sessions
@@ -1555,14 +1612,17 @@ class InstallationPage(Gtk.Box):
             if not was_stopping and return_code != 0:
                 self._show_error(
                     "Roblox exited unexpectedly",
-                    output or f"Rosemary exited with status {return_code}.",
+                    output or f"{_client_name(session)} exited with status {return_code}.",
                 )
         return GLib.SOURCE_REMOVE
 
     def _stop_worker(self, installation_id: str, session: LaunchSession) -> None:
         try:
-            stop_application(session)
-        except (OSError, ProcessIdentityError, subprocess.TimeoutExpired) as error:
+            if getattr(session, "client", None) in CLIENTS:
+                stop_client(session)
+            else:
+                stop_application(session)
+        except (OSError, ClientError, ProcessIdentityError, subprocess.TimeoutExpired) as error:
             GLib.idle_add(self._stop_failed, installation_id, session, str(error))
             return
         GLib.idle_add(self._stop_finished, installation_id, session)

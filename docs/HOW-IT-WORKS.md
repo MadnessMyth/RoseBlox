@@ -128,6 +128,10 @@ With **Close after opening Roblox Player** or **Studio** on, the Roseblox window
 
 Every Player and Studio launch also starts `roseblox --playtime APP_TYPE PID START_TIME`, a small process without a window, so time keeps counting after the Roseblox window closes. It follows the Rosemary process the same way the [activity watcher](#while-playing) does (process ID plus start time, so a reused process ID is not counted), checks every five seconds, and adds the time played to `playtime.json` every minute and when the app exits or the tracker is stopped. A crash or power loss loses at most a minute. Time is measured with the monotonic clock, so a suspended computer does not count as playing. Several trackers can run at once (for example, two Players and Studio); they take a file lock before each write. The Player and Studio pages watch the file and update their **Played for …** line when it changes.
 
+### Other clients
+
+`backend/clients.py` starts Sober or Vinegar with `flatpak run`. That process becomes the sandbox wrapper (`bwrap`) and lives as long as the app, so everything that follows a launch follows it. Stopping, freezing and closing Roblox signal the app's own processes inside the sandbox instead, because the wrapper ignores them. Joins and leaves are read from the logs Sober keeps in `~/.var/app/org.vinegarhq.Sober/data/sober/appData/logs`.
+
 ### Hooks
 
 When an app has hooks turned on, launching it also starts `roseblox --hooks APP_TYPE PID START_TIME`, a small process without a window, so the exit hook runs even after the Roseblox window closes. It reads the commands from `setup.json` once, runs the launch hook, checks every second whether the Rosemary process is still there (process ID plus start time, as for playtime), and runs the exit hook once it is gone.

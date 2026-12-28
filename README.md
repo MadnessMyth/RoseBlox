@@ -69,6 +69,7 @@ To update Roseblox later, see [Update](docs/INSTALL.md#update). To remove it, se
 - **Studio:** open `.rbxl` and `.rbxlx` place files directly.
 - **Playtime:** how long you have played Roblox Player and Roblox Studio from Roseblox, on each app's page.
 - **Hooks:** run your own commands when Roblox Player or Roblox Studio starts and exits.
+- **Launch using Sober or Vinegar:** if they are installed, pick them on the Home page instead of Rosemary.
 - **Your look:** dark or light, Roseblox's pink theme or your desktop's colors, and a choice of accent colors.
 
 ## Help

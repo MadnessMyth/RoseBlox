@@ -241,6 +241,8 @@ def prepare_launch(
     environment: Mapping[str, str],
     program: str | None = None,
     directory: Path | None = None,
+    *,
+    layer_installed=None,
 ) -> tuple[GameOverlay | None, dict[str, str], str | None]:
     """Set up the banner for one Player launch: ``(overlay, environment changes, problem)``.
 
@@ -248,7 +250,7 @@ def prepare_launch(
     HUD (including a ``MANGOHUD_CONFIGFILE`` the user set) is what the banner returns to.
     Without MangoHud's layer there is no overlay, and ``problem`` says why.
     """
-    if not mangohud.layer_installed(environment):
+    if not (layer_installed or mangohud.layer_installed)(environment):
         return None, {}, NO_MANGOHUD
     resting = HIDDEN
     if _mangohud_on(environment):

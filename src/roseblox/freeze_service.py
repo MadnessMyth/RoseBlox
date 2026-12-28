@@ -15,7 +15,6 @@ off setting never leaves the game stopped.
 
 from __future__ import annotations
 
-import os
 import signal
 import sys
 import threading
@@ -23,6 +22,7 @@ from typing import Callable
 
 from gi.repository import Gio, GLib
 
+from .backend.clients import signal_game
 from .backend.global_shortcuts import (
     FREEZE_DESCRIPTION,
     FREEZE_SHORTCUT,
@@ -67,7 +67,7 @@ class FreezeService:
         *,
         log: Callable[[str], None] = lambda message: print(f"roseblox freeze: {message}", file=sys.stderr, flush=True),
         process_snapshot=read_process_snapshot,
-        signal_process=os.kill,
+        signal_process=signal_game,
         connection_factory=lambda: open_connection(APP_ID),
         shortcuts_factory=ShortcutsSession,
     ) -> None:

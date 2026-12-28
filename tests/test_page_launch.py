@@ -293,9 +293,22 @@ class HomeLaunchDelegationTests(unittest.TestCase):
             home=SimpleNamespace(window=window),
             app_type="player",
             _selected_record=lambda: record,
+            _client=lambda: None,
         )
         _LaunchCard._launch_clicked(card, None)
         controller.request_launch_toggle.assert_called_once_with(record)
+
+    def test_home_launches_the_chosen_client_without_an_installation(self):
+        client = object()
+        controller = SimpleNamespace(request_client_toggle=Mock())
+        card = SimpleNamespace(
+            home=SimpleNamespace(window=SimpleNamespace(pages={"player": controller})),
+            app_type="player",
+            _selected_record=lambda: None,
+            _client=lambda: client,
+        )
+        _LaunchCard._launch_clicked(card, None)
+        controller.request_client_toggle.assert_called_once_with(client)
 
     def test_launch_state_uses_shared_lifecycle_collections(self):
         page = SimpleNamespace(

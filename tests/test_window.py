@@ -432,6 +432,30 @@ class RealWindowTests(unittest.TestCase):
         self.assertTrue(player_link.get_active())
         self.assertTrue(studio_row.get_enable_expansion())
 
+    def test_launch_using_dropdown_switches_the_card_and_links_to_sober(self):
+        from roseblox.backend.clients import CLIENTS
+
+        with patch("roseblox.pages.home.installed", side_effect=lambda client: client.key == "sober"):
+            window = self._loaded_window()
+            player, studio = (window.pages["home"].cards[app] for app in ("player", "studio"))
+            self.assertTrue(player.client_row.get_visible())
+            self.assertFalse(studio.client_row.get_visible())
+            self.assertFalse(player.launch_button.get_sensitive())
+
+            player.client_dropdown.set_selected(1)
+            self.assertEqual("sober", window.setup_store.load().client("player"))
+            self.assertEqual("Available", player.status.get_text())
+            self.assertTrue(player.launch_button.get_sensitive())
+
+            controller = window.pages["player"]
+            controller.request_client_url = Mock()
+            window.handle_roblox_url("roblox://placeId=1")
+            controller.request_client_url.assert_called_once_with(CLIENTS["sober"], "roblox://placeId=1")
+
+            player.client_dropdown.set_selected(0)
+            self.assertEqual("rosemary", window.setup_store.load().client("player"))
+            self.assertFalse(player.launch_button.get_sensitive())
+
     def test_hooks_are_saved_per_application_and_started_with_the_next_launch(self):
         from roseblox.backend.hooks import AppHooks
         from roseblox.backend.setup import SetupSettingsError, SetupStore

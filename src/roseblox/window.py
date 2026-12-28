@@ -11,6 +11,7 @@ gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, GLib, Gtk
 
+from .backend.clients import ROSEMARY, client_for
 from .backend.installer import InstallerService
 from .backend.integrations import (
     IntegrationRuntimeManager,
@@ -305,7 +306,9 @@ class RosebloxWindow(Adw.ApplicationWindow):
         app_type: str | None = None,
     ) -> None:
         """Begin process discovery and notify integrations about a launch."""
-        self._process_tracker.register(installation_id, session)
+        # Only Rosemary has a process table to ask.
+        if getattr(session, "client", ROSEMARY) == ROSEMARY:
+            self._process_tracker.register(installation_id, session)
         context = self._make_integration_session_context(
             installation_id,
             session,
@@ -991,6 +994,10 @@ class RosebloxWindow(Adw.ApplicationWindow):
         app_type = parsed.app_type
         self.navigate_to(app_type)
         controller = self.pages.get(app_type)
+        client = client_for(app_type, self.setup_state.client(app_type))
+        if client is not None:
+            controller.request_client_url(client, parsed.uri)
+            return GLib.SOURCE_REMOVE
         records = [
             record for record in self.library_records if record.app_type == app_type
         ]

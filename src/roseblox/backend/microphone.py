@@ -26,8 +26,8 @@ MICROPHONE_MODES = (MODE_TOGGLE, MODE_HOLD)
 DEFAULT_RELEASE_DELAY_MS = 250
 MAX_RELEASE_DELAY_MS = 5000
 
-ROBLOX_APPLICATION_IDS = frozenset({"com.roblox.RobloxPlayer"})
-ROBLOX_APPLICATION_NAMES = frozenset({"Roblox", "RobloxPlayer"})
+ROBLOX_APPLICATION_IDS = frozenset({"com.roblox.RobloxPlayer", "org.vinegarhq.Sober"})
+ROBLOX_APPLICATION_NAMES = frozenset({"Roblox", "RobloxPlayer", "Sober"})
 CAPTURE_STREAM_CLASS = "Stream/Input/Audio"
 COMMAND_TIMEOUT_SECONDS = 5
 

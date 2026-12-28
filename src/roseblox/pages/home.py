@@ -10,7 +10,9 @@ gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gtk
 
+from ..backend.clients import ROSEMARY, client_for, clients_of, installed, session_key
 from ..backend.library import InstallationRecord
+from ..backend.setup import SetupSettingsError
 
 
 def selected_installation_index(
@@ -210,6 +212,19 @@ class _LaunchCard(Gtk.Box):
         self.append(self.selection_row)
         self.dropdown.connect("notify::selected", self._selection_changed)
 
+        self.client_keys = [ROSEMARY]
+        self.client_dropdown = Gtk.DropDown()
+        self.client_dropdown.set_hexpand(True)
+        client_label = Gtk.Label(label="Launch using")
+        client_label.add_css_class("dim-label")
+        client_label.set_mnemonic_widget(self.client_dropdown)
+        self.client_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.client_row.append(client_label)
+        self.client_row.append(self.client_dropdown)
+        self.client_row.set_visible(False)
+        self.append(self.client_row)
+        self.client_dropdown.connect("notify::selected", self._client_changed)
+
         self.details = Gtk.Label()
         self.details.set_xalign(0)
         self.details.set_wrap(True)
@@ -274,9 +289,61 @@ class _LaunchCard(Gtk.Box):
             self.selected_id = None
         self._updating_model = False
         self._has_snapshot = not loading
-        self.selection_row.set_visible(len(installations) > 1)
+        self._show_clients()
         self._preference_error = preference_error
         self._update_display()
+
+    def _client(self):
+        """The chosen client other than Rosemary, or None."""
+        state = getattr(self.home.window, "setup_state", None)
+        return client_for(self.app_type, state.client(self.app_type)) if state is not None else None
+
+    def _show_clients(self) -> None:
+        chosen = self._client()
+        choices = [client for client in clients_of(self.app_type) if client == chosen or installed(client)]
+        keys = [ROSEMARY, *(client.key for client in choices)]
+        selected = keys.index(chosen.key) if chosen is not None else 0
+        self._updating_model = True
+        # Only when it differs: this also runs while the list reports a choice, and a new model reports another one.
+        if keys != self.client_keys or self.client_dropdown.get_model() is None:
+            self.client_keys = keys
+            self.client_dropdown.set_model(Gtk.StringList.new(["Rosemary", *(client.name for client in choices)]))
+        if self.client_dropdown.get_selected() != selected:
+            self.client_dropdown.set_selected(selected)
+        self._updating_model = False
+        self.client_row.set_visible(bool(choices))
+        self.selection_row.set_visible(chosen is None and len(self.installations) > 1)
+
+    def _client_changed(self, _dropdown: Gtk.DropDown, _parameter) -> None:
+        selected = self.client_dropdown.get_selected()
+        if self._updating_model or selected >= len(self.client_keys):
+            return
+        window = self.home.window
+        try:
+            window.setup_state = window.setup_store.save_client(self.app_type, self.client_keys[selected])
+        except SetupSettingsError as error:
+            self._show_clients()
+            self._update_display()
+            self.details.set_text(f"Not saved: {str(error)[:300]}")
+            return
+        self._show_clients()
+        self._update_display()
+
+    def _display_client(self, client) -> None:
+        controller = self.home.window.pages.get(self.app_type)
+        label, sensitive = (
+            controller.launch_button_state(session_key(client)) if controller is not None else ("Launch", False)
+        )
+        available = installed(client)
+        self.status.set_text("Running" if label == "Stop" else "Available" if available else "Not installed")
+        self.details.set_text(
+            f"{client.name} installs and updates Roblox itself. Performance settings other than MangoHud and GameMode, "
+            "and mods, apply only to Rosemary."
+            if available else f"Install {client.app_id} from Flathub to use {client.name}."
+        )
+        self.launch_button.set_label(label)
+        self.launch_button.set_sensitive(sensitive and (available or label == "Stop"))
+        self.manage_button.set_sensitive(True)
 
     def _selected_record_id(self) -> str | None:
         selected = self.dropdown.get_selected()
@@ -295,6 +362,10 @@ class _LaunchCard(Gtk.Box):
         return next((item for item in self.installations if item.id == self.selected_id), None)
 
     def _update_display(self) -> None:
+        client = self._client()
+        if client is not None:
+            self._display_client(client)
+            return
         record = self._selected_record()
         if self.library_loading:
             self.status.set_text("Loading registered installations…")
@@ -358,6 +429,11 @@ class _LaunchCard(Gtk.Box):
     def _launch_clicked(self, _button: Gtk.Button) -> None:
         record = self._selected_record()
         controller = self.home.window.pages.get(self.app_type)
+        client = self._client()
+        if client is not None:
+            if controller is not None:
+                controller.request_client_toggle(client)
+            return
         if record is not None and controller is not None:
             controller.request_launch_toggle(record)
 

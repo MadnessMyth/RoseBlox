@@ -18,6 +18,7 @@ from typing import Callable
 
 from .backend.appimage import appimage_path
 from .backend.activity import ActivityTracker, GameJoined, GameJoining, GameLeft, LogFollower, find_roblox_log
+from .backend.clients import signal_game
 from .backend.discord_rpc import (
     DiscordError,
     DiscordPresence,
@@ -132,7 +133,7 @@ class ActivityWatcher:
         clock=time.time,
         sleep=time.sleep,
         process_snapshot=read_process_snapshot,
-        kill=os.kill,
+        kill=signal_game,
         microphone_factory=None,
         freeze_factory=None,
         overlay: GameOverlay | None = None,
